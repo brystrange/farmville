@@ -56,6 +56,7 @@ import pyamf
 
 import commands
 import auth
+import mailer
 from engine import timestamp_now
 from version import version_name
 from bundle import BASE_DIR, ASSETS_DIR, EMBEDS_DIR, ASSETHASH_DIR, PATCHED_ASSETS_DIR, TEMPLATES_DIR, XML_DIR, UNHANDLED_LOG
@@ -89,9 +90,15 @@ def login():
     if request.method == 'POST':
         email = request.form.get('email', '')
         password = request.form.get('password', '')
-        uid, error = auth.authenticate_user(email, password)
+        uid, error, needs_verification = auth.authenticate_user(email, password)
         if error:
-            return render_template("login.html", version=version_name, error=error, google_enabled=google_enabled), 401
+            return render_template(
+                "login.html",
+                version=version_name,
+                error=error,
+                unverified_email=(email if needs_verification else ""),
+                google_enabled=google_enabled,
+            ), 401
         session['UID'] = uid
         print("[LOGIN] EMAIL:", email, "UID:", uid)
         return _play_redirect(request.form.get('RUFFLE') == '1')
@@ -108,12 +115,149 @@ def register():
     confirm_password = request.form.get('confirm_password', '')
     if password != confirm_password:
         return render_template("login.html", version=version_name, register_error="Passwords do not match.", google_enabled=google_enabled), 400
-    uid, error = auth.register_user(email, username, password)
+    uid, verify_token, error = auth.register_user(email, username, password)
     if error:
         return render_template("login.html", version=version_name, register_error=error, google_enabled=google_enabled), 400
-    session['UID'] = uid
-    print("[REGISTER] EMAIL:", email, "UID:", uid)
-    return _play_redirect(request.form.get('RUFFLE') == '1')
+
+    verify_url = f"{_public_base_url()}/verify?token={verify_token}"
+    ok, mail_err = mailer.send_email(
+        email.strip().lower(),
+        "Verify your FarmVille account",
+        (
+            f"Welcome to FarmVille, {username.strip()}!\n\n"
+            f"Please verify your email address once before playing by opening this link:\n"
+            f"{verify_url}\n\n"
+            f"This link expires in 24 hours."
+        ),
+    )
+    print("[REGISTER] EMAIL:", email, "UID:", uid, "MAIL_SENT:", ok)
+    if not ok:
+        return render_template(
+            "login.html",
+            version=version_name,
+            error=f"Account created, but verification email could not be sent: {mail_err}",
+            unverified_email=email.strip().lower(),
+            google_enabled=google_enabled,
+        ), 500
+
+    return render_template(
+        "login.html",
+        version=version_name,
+        notice="Account created! Please check your email and click the verification link before signing in.",
+        google_enabled=google_enabled,
+    )
+
+@app.route("/verify", methods=['GET'])
+def verify_email():
+    google_enabled = auth.is_google_oauth_enabled()
+    token = request.args.get('token', '')
+    email, error = auth.verify_email_token(token)
+    if error:
+        return render_template("login.html", version=version_name, error=error, google_enabled=google_enabled), 400
+    print("[VERIFY] EMAIL:", email)
+    return render_template(
+        "login.html",
+        version=version_name,
+        notice="Your email is verified! You can now sign in and play.",
+        google_enabled=google_enabled,
+    )
+
+@app.route("/resend-verification", methods=['POST'])
+def resend_verification():
+    google_enabled = auth.is_google_oauth_enabled()
+    email = request.form.get('email', '').strip().lower()
+    token, error = auth.create_resend_verification_token(email)
+    if error:
+        return render_template("login.html", version=version_name, error=error, google_enabled=google_enabled), 400
+    if token:
+        verify_url = f"{_public_base_url()}/verify?token={token}"
+        ok, mail_err = mailer.send_email(
+            email,
+            "Verify your FarmVille account",
+            f"Click this link to verify your FarmVille account:\n{verify_url}\n\nThis link expires in 24 hours.",
+        )
+        if not ok:
+            return render_template("login.html", version=version_name, error=mail_err, unverified_email=email, google_enabled=google_enabled), 500
+    return render_template(
+        "login.html",
+        version=version_name,
+        notice="If an unverified account exists for that email, a new verification link has been sent.",
+        google_enabled=google_enabled,
+    )
+
+@app.route("/forgot-password", methods=['POST'])
+def forgot_password():
+    google_enabled = auth.is_google_oauth_enabled()
+    email = request.form.get('email', '').strip().lower()
+    token = auth.create_password_reset_token(email)
+    if token:
+        reset_url = f"{_public_base_url()}/reset-password?token={token}"
+        ok, mail_err = mailer.send_email(
+            email,
+            "Reset your FarmVille password",
+            (
+                f"We received a request to reset your FarmVille password.\n\n"
+                f"Open this link to choose a new password (valid for 30 minutes):\n"
+                f"{reset_url}\n\n"
+                f"If you did not request this, you can ignore this email."
+            ),
+        )
+        if not ok:
+            return render_template("login.html", version=version_name, recovery_error=mail_err, google_enabled=google_enabled), 500
+    return render_template(
+        "login.html",
+        version=version_name,
+        notice="If an account exists for that email, a password reset link has been sent.",
+        google_enabled=google_enabled,
+    )
+
+@app.route("/reset-password", methods=['GET', 'POST'])
+def reset_password():
+    google_enabled = auth.is_google_oauth_enabled()
+    if request.method == 'GET':
+        token = request.args.get('token', '')
+        return render_template("reset_password.html", token=token)
+
+    token = request.form.get('token', '')
+    password = request.form.get('password', '')
+    confirm_password = request.form.get('confirm_password', '')
+    if password != confirm_password:
+        return render_template("reset_password.html", token=token, error="Passwords do not match."), 400
+    email, error = auth.reset_password_with_token(token, password)
+    if error:
+        return render_template("reset_password.html", token=token, error=error), 400
+    print("[RESET PASSWORD] EMAIL:", email)
+    return render_template(
+        "login.html",
+        version=version_name,
+        notice="Your password has been reset. You can now sign in.",
+        google_enabled=google_enabled,
+    )
+
+@app.route("/forgot-email", methods=['POST'])
+def forgot_email():
+    google_enabled = auth.is_google_oauth_enabled()
+    farm_name = request.form.get('farm_name', '').strip()
+    matches = auth.find_accounts_by_farm_name(farm_name)
+    for acc in matches:
+        ok, mail_err = mailer.send_email(
+            acc["email"],
+            "Your FarmVille Account Email",
+            (
+                f"Hello {acc['username']},\n\n"
+                f"You requested a reminder of the email address registered to your farm '{acc['username']}'.\n"
+                f"Your login email is: {acc['email']}\n\n"
+                f"Sign in at: {_public_base_url()}/"
+            ),
+        )
+        if not ok:
+            return render_template("login.html", version=version_name, recovery_error=mail_err, google_enabled=google_enabled), 500
+    return render_template(
+        "login.html",
+        version=version_name,
+        notice="If a farm with that name exists, your registered email has been sent to that inbox.",
+        google_enabled=google_enabled,
+    )
 
 @app.route("/quickplay", methods=['POST', 'GET'])
 def quickplay():

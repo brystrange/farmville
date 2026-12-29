@@ -48,6 +48,17 @@
                 border-radius: 5px;
                 cursor: pointer;
             }
+            .btn-secondary {
+                width: 100%;
+                padding: 8px;
+                font-size: 13px;
+                font-weight: bold;
+                color: #333;
+                background: #f0f2f5;
+                border: 1px solid #ccd0d5;
+                border-radius: 5px;
+                cursor: pointer;
+            }
             .btn-google {
                 width: 100%;
                 padding: 9px;
@@ -79,36 +90,59 @@
             }
             .divider span { background: #fff; padding: 0 10px; }
             .error { color: #b00020; font-size: 12px; margin: 0 0 10px 0; font-weight: bold; }
-            .tabs { display: flex; gap: 8px; margin-bottom: 12px; }
+            .notice {
+                background: #e7f3ff;
+                color: #1c4d8d;
+                border: 1px solid #b6d4fe;
+                border-radius: 5px;
+                padding: 8px 10px;
+                font-size: 12px;
+                margin: 0 0 12px 0;
+                font-weight: bold;
+            }
+            .tabs { display: flex; gap: 6px; margin-bottom: 12px; }
             .tab {
                 flex: 1;
-                padding: 7px;
+                padding: 7px 4px;
                 text-align: center;
                 background: #f0f2f5;
                 border: none;
                 border-radius: 4px;
                 cursor: pointer;
                 font-weight: bold;
-                font-size: 13px;
+                font-size: 12px;
                 color: #555;
             }
             .tab.active { background: #e7f3ff; color: #1877f2; }
+            .links {
+                display: flex;
+                justify-content: space-between;
+                margin-top: 10px;
+                font-size: 12px;
+            }
+            .links a { color: #1877f2; text-decoration: none; cursor: pointer; }
+            .links a:hover { text-decoration: underline; }
         </style>
     </head>
     <body>
         <img src="img/logo.jpg" style="width: 240px; margin-bottom: 14px;" alt="FarmVille"/>
         <div class="card">
+            {% if notice %}
+            <p class="notice">{{ notice }}</p>
+            {% endif %}
+
             <!-- Single-Click Play -->
             <form method="post" action="/quickplay" class="auto-ruffle-form">
                 <input type="hidden" name="RUFFLE" value="0" class="ruffle-flag"/>
                 <button type="submit" class="play-btn">Play FarmVille Now</button>
             </form>
 
-            <div class="divider"><span>or save &amp; sync your farm</span></div>
+            <div class="divider"><span>or sign in / create account</span></div>
 
             <div class="tabs">
                 <button type="button" id="tab-login" class="tab active" onclick="showTab('login')">Sign In</button>
                 <button type="button" id="tab-register" class="tab" onclick="showTab('register')">Create Account</button>
+                <button type="button" id="tab-recover" class="tab" onclick="showTab('recover')">Recover</button>
             </div>
 
             <!-- Sign In -->
@@ -117,7 +151,7 @@
                 {% if error %}
                 <p class="error">{{ error }}</p>
                 {% endif %}
-                <input type="email" name="email" class="field" placeholder="Email address" required autocomplete="email"/>
+                <input type="email" name="email" class="field" placeholder="Email address" value="{{ unverified_email or '' }}" required autocomplete="email"/>
                 <input type="password" name="password" class="field" placeholder="Password" required autocomplete="current-password"/>
                 <button type="submit" class="btn-primary">Sign In</button>
                 {% if google_enabled %}
@@ -125,7 +159,18 @@
                     Continue with Google
                 </button>
                 {% endif %}
+                <div class="links">
+                    <a onclick="showTab('recover')">Forgot password?</a>
+                    <a onclick="showTab('recover')">Forgot email?</a>
+                </div>
             </form>
+
+            {% if unverified_email %}
+            <form method="post" action="/resend-verification" style="margin-top: 10px;">
+                <input type="hidden" name="email" value="{{ unverified_email }}"/>
+                <button type="submit" class="btn-secondary">Resend Verification Email</button>
+            </form>
+            {% endif %}
 
             <!-- Create Account -->
             <form id="panel-register" method="post" action="/register" class="auto-ruffle-form" style="display: none;">
@@ -139,6 +184,24 @@
                 <input type="password" name="confirm_password" class="field" placeholder="Confirm Password" required minlength="4" autocomplete="new-password"/>
                 <button type="submit" class="btn-primary">Create Farm</button>
             </form>
+
+            <!-- Recover Account -->
+            <div id="panel-recover" style="display: none;">
+                {% if recovery_error %}
+                <p class="error">{{ recovery_error }}</p>
+                {% endif %}
+                <form method="post" action="/forgot-password" style="margin-bottom: 14px;">
+                    <b style="font-size: 12px; display: block; margin-bottom: 6px;">Forgot Password</b>
+                    <input type="email" name="email" class="field" placeholder="Enter your account email" required autocomplete="email"/>
+                    <button type="submit" class="btn-secondary">Email Password Reset Link</button>
+                </form>
+
+                <form method="post" action="/forgot-email">
+                    <b style="font-size: 12px; display: block; margin-bottom: 6px;">Forgot Email Address</b>
+                    <input type="text" name="farm_name" class="field" placeholder="Enter your Farm Name" required minlength="2" maxlength="32"/>
+                    <button type="submit" class="btn-secondary">Email My Registered Address</button>
+                </form>
+            </div>
         </div>
 
         <script>
@@ -161,11 +224,15 @@
             function showTab(tab) {
                 document.getElementById('panel-login').style.display = (tab === 'login') ? 'block' : 'none';
                 document.getElementById('panel-register').style.display = (tab === 'register') ? 'block' : 'none';
+                document.getElementById('panel-recover').style.display = (tab === 'recover') ? 'block' : 'none';
                 document.getElementById('tab-login').className = 'tab' + (tab === 'login' ? ' active' : '');
                 document.getElementById('tab-register').className = 'tab' + (tab === 'register' ? ' active' : '');
+                document.getElementById('tab-recover').className = 'tab' + (tab === 'recover' ? ' active' : '');
             }
             {% if register_error %}
             showTab('register');
+            {% elif recovery_error %}
+            showTab('recover');
             {% endif %}
         </script>
     </body>

@@ -29,4 +29,5 @@ assethash/**/*.json
 /.secret_key
 /accounts.json
 /google_oauth.json
+/smtp_config.json
 /tmp/
