@@ -25,3 +25,8 @@ __pycache__/
 /xml/v295765-295762/
 assethash/**/*.amf
 assethash/**/*.json
+/.venv/
+/.secret_key
+/accounts.json
+/google_oauth.json
+/tmp/

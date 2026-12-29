@@ -19,24 +19,21 @@
 			<!-- LOGIN CONTENT -->
             <div class="phl ptm uiInterstitialContent" style="overflow: auto; display: inblock;">
 				<br>
-				<div style="margin-left:20px; font-size:13px; float: left;">
-                    {% if saves_info %}
-                    <form method="post">
-                        <!-- VILLAGE SELECTION -->
-                        <b>Select a Village</b>
+				<div style="margin-left:20px; font-size:13px; float: left; width: 430px;">
+                    <form method="post" action="/">
+                        <b>Log in to your Farm</b>
                         <br><br>
-                        <div style="float: left; margin-right: 4px;">
-                            <img src="img/56ee415db138d387034b663ca4b15eca.png" style="height: 40px; margin-top: -7px;">
+                        {% if error %}
+                        <p style="color: #b00020; margin: 0 0 10px 0;"><b>{{ error }}</b></p>
+                        {% endif %}
+                        <div style="margin-bottom: 8px;">
+                            <label for="login_email" style="display: inline-block; width: 120px;">Email</label>
+                            <input type="email" id="login_email" name="email" style="height: 22px; width: 240px;" required autocomplete="email"/>
                         </div>
-                        <div style="float: left">
-                            <select id="UID" name="UID" style="height: 27px; min-width: 330px;" required>
-                                {% for save in saves_info %}
-                                <option value="{{save.uid}}" title="{{save.uid}}">{{save.name}} ({{save.xp}} xp)</option>
-                                {% endfor %}
-                            </select>
+                        <div style="margin-bottom: 12px;">
+                            <label for="login_password" style="display: inline-block; width: 120px;">Password</label>
+                            <input type="password" id="login_password" name="password" style="height: 22px; width: 240px;" required autocomplete="current-password"/>
                         </div>
-                        <br><br>
-                        <br>
                         <!-- RELEASE SELECTION -->
                         <b>Game Version</b>
                         <br><br>
@@ -64,14 +61,55 @@
                             </div>
                         </div>
                     </form>
+
+                    <div style="margin: 14px 0;">
+                        {% if google_enabled %}
+                        <button type="button" onclick="window.location.href='/auth/google' + (document.getElementById('RUFFLE').checked ? '?ruffle=1' : '')" style="font-size:13px; height: 28px; width: 100%; cursor: pointer;">
+                            Continue with Google
+                        </button>
+                        {% else %}
+                        <span style="color: #666; font-size: 12px;">
+                            Google Sign-In is disabled until <code>google_oauth.json</code> (or <code>GOOGLE_CLIENT_ID</code> / <code>GOOGLE_CLIENT_SECRET</code>) is configured.
+                        </span>
+                        {% endif %}
+                    </div>
+
+                    <hr style="margin: 16px 0; border: 0; border-top: 1px solid #ddd;"/>
+
+                    <!-- CREATE ACCOUNT & FARM -->
+                    <form method="post" action="/register">
+                        <b>Create a New Account &amp; Farm</b>
+                        <br><br>
+                        {% if register_error %}
+                        <p style="color: #b00020; margin: 0 0 10px 0;"><b>{{ register_error }}</b></p>
+                        {% endif %}
+                        <div style="margin-bottom: 8px;">
+                            <label for="reg_email" style="display: inline-block; width: 120px;">Email</label>
+                            <input type="email" id="reg_email" name="email" style="height: 22px; width: 240px;" required autocomplete="email"/>
+                        </div>
+                        <div style="margin-bottom: 8px;">
+                            <label for="reg_username" style="display: inline-block; width: 120px;">Farm Name</label>
+                            <input type="text" id="reg_username" name="username" style="height: 22px; width: 240px;" required minlength="2" maxlength="32" pattern="[A-Za-z0-9 _-]+" title="2-32 characters: letters, numbers, spaces, _ or -" autocomplete="username"/>
+                        </div>
+                        <div style="margin-bottom: 8px;">
+                            <label for="reg_password" style="display: inline-block; width: 120px;">Password</label>
+                            <input type="password" id="reg_password" name="password" style="height: 22px; width: 240px;" required minlength="4" autocomplete="new-password"/>
+                        </div>
+                        <div style="margin-bottom: 12px;">
+                            <label for="reg_confirm" style="display: inline-block; width: 120px;">Confirm Password</label>
+                            <input type="password" id="reg_confirm" name="confirm_password" style="height: 22px; width: 240px;" required minlength="4" autocomplete="new-password"/>
+                        </div>
+                        <div style="overflow: auto;">
+                            <label style="vertical-align: middle; float: left;">
+                                <input type="checkbox" name="RUFFLE" style="vertical-align: middle;">
+                                Ruffle (Experimental)
+                            </label>
+                            <div style="float: right;">
+                                <button type="submit" style="font-size:14px; height: 25px">Create Account</button>
+                            </div>
+                        </div>
+                    </form>
                     <br>
-                    <!-- NEW VILLAGE -->
-                    <p style="font-size:13px; display: inline;">Or </p>
-                    {% endif %}
-                    <p style="font-size:13px; display: inline;">
-                        <b><a href="/new.html">Create a new Village</a></b>
-                    </p>
-                    <br><br>
                 </div>
             </div>
         </div>

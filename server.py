@@ -2,7 +2,9 @@ print (" [+] Loading basics...")
 import os
 import sys
 import json
+import secrets
 import argparse
+from urllib.parse import urlencode
 
 # Parsed before anything heavy loads, so --help/bad args answer immediately
 _argparser = argparse.ArgumentParser(description="FarmVille Server")
@@ -53,6 +55,7 @@ from pyamf import remoting
 import pyamf
 
 import commands
+import auth
 from engine import timestamp_now
 from version import version_name
 from bundle import BASE_DIR, ASSETS_DIR, EMBEDS_DIR, ASSETHASH_DIR, PATCHED_ASSETS_DIR, TEMPLATES_DIR, XML_DIR, UNHANDLED_LOG
@@ -74,21 +77,110 @@ def login():
     session.pop('UID', default=None)
     # Reload saves (not static villages nor quests). Allows saves modification without server reset
     load_saves()
-    # If logging in, set session UID, and go to play
+    google_enabled = auth.is_google_oauth_enabled()
     if request.method == 'POST':
-        session['UID'] = request.form['UID']
-        print("[LOGIN] UID:", request.form['UID'])
-        # Ruffle checkbox: only sent when checked
+        email = request.form.get('email', '')
+        password = request.form.get('password', '')
+        uid, error = auth.authenticate_user(email, password)
+        if error:
+            return render_template("login.html", version=version_name, error=error, google_enabled=google_enabled), 401
+        session['UID'] = uid
+        print("[LOGIN] EMAIL:", email, "UID:", uid)
         if 'RUFFLE' in request.form:
             return redirect("/ruffle.html")
         return redirect("/play.html")
-    # Login page
-    if request.method == 'GET':
-        saves_info = all_saves_info()
-        return render_template("login.html",
-            saves_info=saves_info,
-            version=version_name
+    return render_template("login.html", version=version_name, google_enabled=google_enabled)
+
+@app.route("/register", methods=['POST'])
+def register():
+    session.pop('UID', default=None)
+    load_saves()
+    google_enabled = auth.is_google_oauth_enabled()
+    email = request.form.get('email', '')
+    username = request.form.get('username', '')
+    password = request.form.get('password', '')
+    confirm_password = request.form.get('confirm_password', '')
+    if password != confirm_password:
+        return render_template("login.html", version=version_name, register_error="Passwords do not match.", google_enabled=google_enabled), 400
+    uid, error = auth.register_user(email, username, password)
+    if error:
+        return render_template("login.html", version=version_name, register_error=error, google_enabled=google_enabled), 400
+    session['UID'] = uid
+    print("[REGISTER] EMAIL:", email, "UID:", uid)
+    if 'RUFFLE' in request.form:
+        return redirect("/ruffle.html")
+    return redirect("/play.html")
+
+@app.route("/auth/google", methods=['GET'])
+def auth_google():
+    client_id, _ = auth.get_google_oauth_config()
+    if not client_id:
+        return render_template("login.html", version=version_name, error="Google Sign-In is not configured on this server.", google_enabled=False), 503
+    state = secrets.token_urlsafe(24)
+    session['oauth_state'] = state
+    session['oauth_ruffle'] = ('ruffle' in request.args)
+    params = urlencode({
+        "client_id": client_id,
+        "redirect_uri": f"{PUBLIC_URL}/auth/google/callback",
+        "response_type": "code",
+        "scope": "openid email profile",
+        "state": state,
+        "prompt": "select_account",
+    })
+    return redirect(f"https://accounts.google.com/o/oauth2/v2/auth?{params}")
+
+@app.route("/auth/google/callback", methods=['GET'])
+def auth_google_callback():
+    google_enabled = auth.is_google_oauth_enabled()
+    expected_state = session.pop('oauth_state', None)
+    use_ruffle = session.pop('oauth_ruffle', False)
+    if not expected_state or request.args.get('state') != expected_state:
+        return render_template("login.html", version=version_name, error="Invalid Google OAuth state.", google_enabled=google_enabled), 400
+    code = request.args.get('code')
+    if not code:
+        return render_template("login.html", version=version_name, error="Google Sign-In was cancelled or failed.", google_enabled=google_enabled), 400
+
+    client_id, client_secret = auth.get_google_oauth_config()
+    try:
+        token_resp = requests.post(
+            "https://oauth2.googleapis.com/token",
+            data={
+                "code": code,
+                "client_id": client_id,
+                "client_secret": client_secret,
+                "redirect_uri": f"{PUBLIC_URL}/auth/google/callback",
+                "grant_type": "authorization_code",
+            },
+            timeout=10,
         )
+        token_resp.raise_for_status()
+        access_token = token_resp.json().get("access_token")
+        user_resp = requests.get(
+            "https://www.googleapis.com/oauth2/v3/userinfo",
+            headers={"Authorization": f"Bearer {access_token}"},
+            timeout=10,
+        )
+        user_resp.raise_for_status()
+        info = user_resp.json()
+    except requests.RequestException as e:
+        print(f"[!] Google OAuth error: {e}")
+        return render_template("login.html", version=version_name, error="Failed to verify Google login.", google_enabled=google_enabled), 502
+
+    if not info.get("email_verified"):
+        return render_template("login.html", version=version_name, error="Your Google email is not verified.", google_enabled=google_enabled), 403
+
+    uid, error = auth.authenticate_google_user(info.get("email", ""), info.get("sub", ""), info.get("name", ""))
+    if error:
+        return render_template("login.html", version=version_name, error=error, google_enabled=google_enabled), 400
+
+    session['UID'] = uid
+    print("[GOOGLE LOGIN] EMAIL:", info.get("email"), "UID:", uid)
+    return redirect("/ruffle.html" if use_ruffle else "/play.html")
+
+@app.route("/logout", methods=['GET'])
+def logout():
+    session.pop('UID', default=None)
+    return redirect("/")
 
 @app.route("/play.html", methods=['GET'])
 def play():
@@ -148,8 +240,7 @@ def health():
 
 @app.route("/new.html")
 def new():
-    session['UID'] = new_village()
-    return redirect("play.html")
+    return redirect("/")
 
 @app.route("/img/<path:path>", methods=['GET'])
 def img(path):
@@ -310,6 +401,8 @@ def flashservices_gateway():
 
         print(f"[+] {reqq.functionName}: {reqq['params']}")
         UID = resp_msg.bodies[0][1].body[0]["uid"]
+        if 'UID' not in session or session['UID'] != UID:
+            return Response("Unauthorized", status=401)
 
         response = {
             "errorType": 0,
@@ -710,7 +803,7 @@ def sn_app_url_gifts():
 print (" [+] Running server...")
 
 if __name__ == '__main__':
-    app.secret_key = os.urandom(24)
+    app.secret_key = auth.get_or_create_secret_key()
     app.root_path = BASE_DIR
     app.template_folder = TEMPLATES_DIR
     app.static_folder = TEMPLATES_DIR

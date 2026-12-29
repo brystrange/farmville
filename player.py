@@ -55,6 +55,8 @@ def load_saves() -> None:
 
     # Saves in /saves
     for file in os.listdir(SAVES_DIR):
+        if not file.endswith(".save.json"):
+            continue
         print(f" * Loading SAVE: village at {file}... ", end='')
         try:
             save = json.load(open(os.path.join(SAVES_DIR, file)))
@@ -86,7 +88,7 @@ def load_static_villages() -> None:
 
 # New village
 
-def new_village() -> str:
+def new_village(name: str = "Farmer") -> str:
     ts_now = timestamp_now()
     # Generate UID
     UID: str = str(uuid.uuid4())
@@ -95,6 +97,7 @@ def new_village() -> str:
     village = copy.deepcopy(__initial_village)
     # Custom values
     village["version"] = None # Do not set version, migrate_loaded_save() does it
+    village["userInfo"]["attr"]["name"] = name
     village["userInfo"]["player"]["userId"] = UID
     village["flashHotParams"]["ZYNGA_USER_ID"] = UID
     village["world"]["id"] = 1
