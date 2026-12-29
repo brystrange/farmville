@@ -66,6 +66,9 @@ BIND_HOST = _args.host
 BIND_PORT = _args.port
 PUBLIC_URL = (_args.public_url or f"http://{BIND_HOST}:{BIND_PORT}").rstrip("/")
 
+def _request_base_url() -> str:
+    return request.url_root.rstrip("/")
+
 def _public_base_url() -> str:
     if _args.public_url:
         return _args.public_url.rstrip("/")
@@ -352,7 +355,7 @@ def play():
     print("[PLAY] UID:", UID)
     return render_template("play.html", 
         version=version_name,
-        base_url=_public_base_url(),
+        base_url=_request_base_url(),
         server_time=timestamp_now(),
         debug="true",
         user={
@@ -378,7 +381,7 @@ def play_ruffle():
     print("[PLAY_RUFFLE] UID:", UID)
     return render_template("ruffle.html",
         version=version_name,
-        base_url=_public_base_url(),
+        base_url=_request_base_url(),
         server_time=timestamp_now(),
         debug="true",
         user={
