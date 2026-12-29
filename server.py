@@ -65,6 +65,14 @@ BIND_HOST = _args.host
 BIND_PORT = _args.port
 PUBLIC_URL = (_args.public_url or f"http://{BIND_HOST}:{BIND_PORT}").rstrip("/")
 
+def _public_base_url() -> str:
+    if _args.public_url:
+        return _args.public_url.rstrip("/")
+    return request.url_root.rstrip("/")
+
+def _play_redirect(use_ruffle: bool):
+    return redirect("/ruffle.html" if use_ruffle else "/play.html")
+
 app: Flask = Flask(__name__)
 
 print (" [+] Configuring server routes...")
@@ -86,9 +94,7 @@ def login():
             return render_template("login.html", version=version_name, error=error, google_enabled=google_enabled), 401
         session['UID'] = uid
         print("[LOGIN] EMAIL:", email, "UID:", uid)
-        if 'RUFFLE' in request.form:
-            return redirect("/ruffle.html")
-        return redirect("/play.html")
+        return _play_redirect(request.form.get('RUFFLE') == '1')
     return render_template("login.html", version=version_name, google_enabled=google_enabled)
 
 @app.route("/register", methods=['POST'])
@@ -107,9 +113,17 @@ def register():
         return render_template("login.html", version=version_name, register_error=error, google_enabled=google_enabled), 400
     session['UID'] = uid
     print("[REGISTER] EMAIL:", email, "UID:", uid)
-    if 'RUFFLE' in request.form:
-        return redirect("/ruffle.html")
-    return redirect("/play.html")
+    return _play_redirect(request.form.get('RUFFLE') == '1')
+
+@app.route("/quickplay", methods=['POST', 'GET'])
+def quickplay():
+    load_saves()
+    uid = session.get('UID')
+    if not uid or uid not in all_saves_uids():
+        uid = new_village(name="Farmer")
+        session['UID'] = uid
+    use_ruffle = (request.values.get('RUFFLE') == '1')
+    return _play_redirect(use_ruffle)
 
 @app.route("/auth/google", methods=['GET'])
 def auth_google():
@@ -121,7 +135,7 @@ def auth_google():
     session['oauth_ruffle'] = ('ruffle' in request.args)
     params = urlencode({
         "client_id": client_id,
-        "redirect_uri": f"{PUBLIC_URL}/auth/google/callback",
+        "redirect_uri": f"{_public_base_url()}/auth/google/callback",
         "response_type": "code",
         "scope": "openid email profile",
         "state": state,
@@ -148,7 +162,7 @@ def auth_google_callback():
                 "code": code,
                 "client_id": client_id,
                 "client_secret": client_secret,
-                "redirect_uri": f"{PUBLIC_URL}/auth/google/callback",
+                "redirect_uri": f"{_public_base_url()}/auth/google/callback",
                 "grant_type": "authorization_code",
             },
             timeout=10,
@@ -194,7 +208,7 @@ def play():
     print("[PLAY] UID:", UID)
     return render_template("play.html", 
         version=version_name,
-        base_url=PUBLIC_URL,
+        base_url=_public_base_url(),
         server_time=timestamp_now(),
         debug="true",
         user={
@@ -220,7 +234,7 @@ def play_ruffle():
     print("[PLAY_RUFFLE] UID:", UID)
     return render_template("ruffle.html",
         version=version_name,
-        base_url=PUBLIC_URL,
+        base_url=_public_base_url(),
         server_time=timestamp_now(),
         debug="true",
         user={

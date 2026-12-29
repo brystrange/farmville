@@ -1,117 +1,172 @@
 <!DOCTYPE html>
 <html lang="en">
     <head>
-        <!-- Meta -->
         <meta charset="utf-8"/>
-        <!-- Title and Icon -->
         <title>FarmVille</title>
         <link rel="shortcut icon" href="img/favicon.gif"/>
         <link rel="icon" type="image/gif" href="img/favicon.gif"/>
-        <!-- CSS -->
-		<link rel="stylesheet" href="css/facebook.css"/>
+        <link rel="stylesheet" href="css/facebook.css"/>
+        <style>
+            body {
+                margin: 0;
+                min-height: 100vh;
+                display: flex;
+                flex-direction: column;
+                align-items: center;
+                justify-content: center;
+                background: #f2f4f7;
+                font-family: 'lucida grande', tahoma, verdana, arial, sans-serif;
+            }
+            .card {
+                background: #fff;
+                border: 1px solid #d8dfea;
+                border-radius: 8px;
+                padding: 24px 28px;
+                width: 380px;
+                box-shadow: 0 2px 10px rgba(0,0,0,0.06);
+            }
+            .play-btn {
+                width: 100%;
+                padding: 12px;
+                font-size: 16px;
+                font-weight: bold;
+                color: #fff;
+                background: #42b72a;
+                border: none;
+                border-radius: 6px;
+                cursor: pointer;
+            }
+            .play-btn:hover { background: #36a420; }
+            .btn-primary {
+                width: 100%;
+                padding: 9px;
+                font-size: 14px;
+                font-weight: bold;
+                color: #fff;
+                background: #3b5998;
+                border: none;
+                border-radius: 5px;
+                cursor: pointer;
+            }
+            .btn-google {
+                width: 100%;
+                padding: 9px;
+                font-size: 14px;
+                font-weight: bold;
+                color: #333;
+                background: #fff;
+                border: 1px solid #ccc;
+                border-radius: 5px;
+                cursor: pointer;
+                margin-top: 10px;
+            }
+            .field {
+                width: 100%;
+                box-sizing: border-box;
+                padding: 8px 10px;
+                margin-bottom: 10px;
+                border: 1px solid #ccd0d5;
+                border-radius: 4px;
+                font-size: 13px;
+            }
+            .divider {
+                text-align: center;
+                color: #777;
+                font-size: 12px;
+                margin: 16px 0;
+                border-top: 1px solid #e5e5e5;
+                line-height: 0.1em;
+            }
+            .divider span { background: #fff; padding: 0 10px; }
+            .error { color: #b00020; font-size: 12px; margin: 0 0 10px 0; font-weight: bold; }
+            .tabs { display: flex; gap: 8px; margin-bottom: 12px; }
+            .tab {
+                flex: 1;
+                padding: 7px;
+                text-align: center;
+                background: #f0f2f5;
+                border: none;
+                border-radius: 4px;
+                cursor: pointer;
+                font-weight: bold;
+                font-size: 13px;
+                color: #555;
+            }
+            .tab.active { background: #e7f3ff; color: #1877f2; }
+        </style>
     </head>
-    <body class="ego_wide canvas center_fixed_width_app fbx UIPage_LoggedOut liquid hideBanner Locale_en_US" style="position: absolute; top: 45%; left: 50%; transform: translate(-50%, -50%); overflow: auto;">
-        <center>
-            <img src="img/logo.jpg" style="width: 250px;"/>
-            <p>By the Farm Village team ~ {{version}}</p>
-        </center>
-		<div class="mvl ptm uiInterstitial canvas_error_page uiInterstitialLarge uiBoxWhite">
-			<!-- LOGIN CONTENT -->
-            <div class="phl ptm uiInterstitialContent" style="overflow: auto; display: inblock;">
-				<br>
-				<div style="margin-left:20px; font-size:13px; float: left; width: 430px;">
-                    <form method="post" action="/">
-                        <b>Log in to your Farm</b>
-                        <br><br>
-                        {% if error %}
-                        <p style="color: #b00020; margin: 0 0 10px 0;"><b>{{ error }}</b></p>
-                        {% endif %}
-                        <div style="margin-bottom: 8px;">
-                            <label for="login_email" style="display: inline-block; width: 120px;">Email</label>
-                            <input type="email" id="login_email" name="email" style="height: 22px; width: 240px;" required autocomplete="email"/>
-                        </div>
-                        <div style="margin-bottom: 12px;">
-                            <label for="login_password" style="display: inline-block; width: 120px;">Password</label>
-                            <input type="password" id="login_password" name="password" style="height: 22px; width: 240px;" required autocomplete="current-password"/>
-                        </div>
-                        <!-- RELEASE SELECTION -->
-                        <b>Game Version</b>
-                        <br><br>
-                        <div style="overflow: auto; display: inblock;">
-                            <div style="float: left">
-                                <div style="float: left; margin-right: 4px;">
-                                    <img src="img/901ef319c6b41d44a5891368dfd80931.png" style="height: 38px; margin-top: -9px;">
-                                </div>
-                                <div style="float: left">
-                                    <select id="GAMEVERSION" name="GAMEVERSION" style="height: 24px;" required>
-                                        <option value="v855097-855094" title="v855097-855094">v855097-855094 (Latest)</option>
-                                    </select>
-                                </div>
-                                <br><br>
-                                <div style="clear: both;">
-                                    <label style="vertical-align: middle;">
-                                        <input type="checkbox" id="RUFFLE" name="RUFFLE" style="vertical-align: middle;">
-                                        Ruffle (Experimental)
-                                    </label>
-                                    <span title="Ruffle is a Flash emulator, for when you have no Flash Player available. It doesn't fully support the FarmVille client yet." style="cursor: help; vertical-align: middle;">&#9432;</span>
-                                </div>
-                            </div>
-                            <div style="float: right;">
-                                <button type="submit" style="font-size:14px; height: 25px">Log in</button>
-                            </div>
-                        </div>
-                    </form>
+    <body>
+        <img src="img/logo.jpg" style="width: 240px; margin-bottom: 14px;" alt="FarmVille"/>
+        <div class="card">
+            <!-- Single-Click Play -->
+            <form method="post" action="/quickplay" class="auto-ruffle-form">
+                <input type="hidden" name="RUFFLE" value="0" class="ruffle-flag"/>
+                <button type="submit" class="play-btn">Play FarmVille Now</button>
+            </form>
 
-                    <div style="margin: 14px 0;">
-                        {% if google_enabled %}
-                        <button type="button" onclick="window.location.href='/auth/google' + (document.getElementById('RUFFLE').checked ? '?ruffle=1' : '')" style="font-size:13px; height: 28px; width: 100%; cursor: pointer;">
-                            Continue with Google
-                        </button>
-                        {% else %}
-                        <span style="color: #666; font-size: 12px;">
-                            Google Sign-In is disabled until <code>google_oauth.json</code> (or <code>GOOGLE_CLIENT_ID</code> / <code>GOOGLE_CLIENT_SECRET</code>) is configured.
-                        </span>
-                        {% endif %}
-                    </div>
+            <div class="divider"><span>or save &amp; sync your farm</span></div>
 
-                    <hr style="margin: 16px 0; border: 0; border-top: 1px solid #ddd;"/>
-
-                    <!-- CREATE ACCOUNT & FARM -->
-                    <form method="post" action="/register">
-                        <b>Create a New Account &amp; Farm</b>
-                        <br><br>
-                        {% if register_error %}
-                        <p style="color: #b00020; margin: 0 0 10px 0;"><b>{{ register_error }}</b></p>
-                        {% endif %}
-                        <div style="margin-bottom: 8px;">
-                            <label for="reg_email" style="display: inline-block; width: 120px;">Email</label>
-                            <input type="email" id="reg_email" name="email" style="height: 22px; width: 240px;" required autocomplete="email"/>
-                        </div>
-                        <div style="margin-bottom: 8px;">
-                            <label for="reg_username" style="display: inline-block; width: 120px;">Farm Name</label>
-                            <input type="text" id="reg_username" name="username" style="height: 22px; width: 240px;" required minlength="2" maxlength="32" pattern="[A-Za-z0-9 _-]+" title="2-32 characters: letters, numbers, spaces, _ or -" autocomplete="username"/>
-                        </div>
-                        <div style="margin-bottom: 8px;">
-                            <label for="reg_password" style="display: inline-block; width: 120px;">Password</label>
-                            <input type="password" id="reg_password" name="password" style="height: 22px; width: 240px;" required minlength="4" autocomplete="new-password"/>
-                        </div>
-                        <div style="margin-bottom: 12px;">
-                            <label for="reg_confirm" style="display: inline-block; width: 120px;">Confirm Password</label>
-                            <input type="password" id="reg_confirm" name="confirm_password" style="height: 22px; width: 240px;" required minlength="4" autocomplete="new-password"/>
-                        </div>
-                        <div style="overflow: auto;">
-                            <label style="vertical-align: middle; float: left;">
-                                <input type="checkbox" name="RUFFLE" style="vertical-align: middle;">
-                                Ruffle (Experimental)
-                            </label>
-                            <div style="float: right;">
-                                <button type="submit" style="font-size:14px; height: 25px">Create Account</button>
-                            </div>
-                        </div>
-                    </form>
-                    <br>
-                </div>
+            <div class="tabs">
+                <button type="button" id="tab-login" class="tab active" onclick="showTab('login')">Sign In</button>
+                <button type="button" id="tab-register" class="tab" onclick="showTab('register')">Create Account</button>
             </div>
+
+            <!-- Sign In -->
+            <form id="panel-login" method="post" action="/" class="auto-ruffle-form">
+                <input type="hidden" name="RUFFLE" value="0" class="ruffle-flag"/>
+                {% if error %}
+                <p class="error">{{ error }}</p>
+                {% endif %}
+                <input type="email" name="email" class="field" placeholder="Email address" required autocomplete="email"/>
+                <input type="password" name="password" class="field" placeholder="Password" required autocomplete="current-password"/>
+                <button type="submit" class="btn-primary">Sign In</button>
+                {% if google_enabled %}
+                <button type="button" class="btn-google" onclick="window.location.href='/auth/google' + (hasFlash() ? '' : '?ruffle=1')">
+                    Continue with Google
+                </button>
+                {% endif %}
+            </form>
+
+            <!-- Create Account -->
+            <form id="panel-register" method="post" action="/register" class="auto-ruffle-form" style="display: none;">
+                <input type="hidden" name="RUFFLE" value="0" class="ruffle-flag"/>
+                {% if register_error %}
+                <p class="error">{{ register_error }}</p>
+                {% endif %}
+                <input type="email" name="email" class="field" placeholder="Email address" required autocomplete="email"/>
+                <input type="text" name="username" class="field" placeholder="Farm Name" required minlength="2" maxlength="32" pattern="[A-Za-z0-9 _-]+" autocomplete="username"/>
+                <input type="password" name="password" class="field" placeholder="Password (4+ characters)" required minlength="4" autocomplete="new-password"/>
+                <input type="password" name="confirm_password" class="field" placeholder="Confirm Password" required minlength="4" autocomplete="new-password"/>
+                <button type="submit" class="btn-primary">Create Farm</button>
+            </form>
         </div>
+
+        <script>
+            function hasFlash() {
+                try {
+                    if (navigator.plugins && navigator.plugins['Shockwave Flash']) return true;
+                    if (navigator.mimeTypes && navigator.mimeTypes['application/x-shockwave-flash']) return true;
+                    if (window.ActiveXObject) {
+                        new ActiveXObject('ShockwaveFlash.ShockwaveFlash');
+                        return true;
+                    }
+                } catch (e) {}
+                return false;
+            }
+            var useRuffle = hasFlash() ? '0' : '1';
+            var flags = document.querySelectorAll('.ruffle-flag');
+            for (var i = 0; i < flags.length; i++) {
+                flags[i].value = useRuffle;
+            }
+            function showTab(tab) {
+                document.getElementById('panel-login').style.display = (tab === 'login') ? 'block' : 'none';
+                document.getElementById('panel-register').style.display = (tab === 'register') ? 'block' : 'none';
+                document.getElementById('tab-login').className = 'tab' + (tab === 'login' ? ' active' : '');
+                document.getElementById('tab-register').className = 'tab' + (tab === 'register' ? ' active' : '');
+            }
+            {% if register_error %}
+            showTab('register');
+            {% endif %}
+        </script>
     </body>
 </html>
