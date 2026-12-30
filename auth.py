@@ -1,3 +1,6 @@
+import base64
+import hashlib
+import hmac
 import json
 import math
 import os
@@ -508,3 +511,66 @@ def list_users_paginated(query: str = "", page: int = 1, per_page: int = 10) -> 
         "total_pages": total_pages,
         "query": query,
     }
+
+
+def create_launcher_token(uid: str, ttl_seconds: int = 30 * 24 * 3600) -> str:
+    """Create an HMAC-SHA256 signed session token for the desktop launcher."""
+    exp = int(time.time()) + ttl_seconds
+    payload = f"{uid}.{exp}".encode("utf-8")
+    sig = hmac.new(get_or_create_secret_key(), payload, hashlib.sha256).hexdigest()
+    raw = f"{uid}.{exp}.{sig}".encode("utf-8")
+    return base64.urlsafe_b64encode(raw).decode("ascii")
+
+
+def verify_launcher_token(token: str) -> str | None:
+    """Verify a desktop launcher token and return uid if valid and account is in good standing."""
+    try:
+        decoded = base64.urlsafe_b64decode((token or "").encode("ascii")).decode("utf-8")
+        uid, exp_str, sig = decoded.split(".", 2)
+        exp = int(exp_str)
+    except Exception:
+        return None
+    if exp < int(time.time()):
+        return None
+    payload = f"{uid}.{exp}".encode("utf-8")
+    expected_sig = hmac.new(get_or_create_secret_key(), payload, hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(sig, expected_sig):
+        return None
+    if check_account_standing(uid):
+        return None
+    if uid not in all_saves_uids():
+        load_saves()
+        if uid not in all_saves_uids():
+            return None
+    return uid
+
+
+def get_account_summary_by_uid(uid: str) -> dict | None:
+    """Return user summary dict for the launcher UI."""
+    load_saves()
+    with _auth_lock:
+        accounts = _load_accounts()
+        for email, acc in accounts.items():
+            if acc.get("uid") == uid:
+                save = get_save_session(uid)
+                player = save["userInfo"]["player"] if save else {}
+                xp = int(player.get("xp") or 0)
+                return {
+                    "uid": uid,
+                    "email": email,
+                    "farm_name": (
+                        save["userInfo"].get("attr", {}).get("name")
+                        if save
+                        else acc.get("username", "Farmer")
+                    ),
+                    "xp": xp,
+                    "level": xp_to_level(xp),
+                    "gold": int(player.get("gold") or 0),
+                    "cash": int(player.get("cash") or 0),
+                    "is_moderator": (
+                        email.lower() in get_moderator_emails()
+                        and bool(acc.get("verified", False))
+                        and acc.get("status", "active") == "active"
+                    ),
+                }
+    return None

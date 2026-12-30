@@ -7,7 +7,7 @@ use std::io::{self, Cursor};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -79,6 +79,44 @@ enum RuntimeState {
     Failed(String),
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct UserSummary {
+    uid: String,
+    email: String,
+    farm_name: String,
+    xp: i64,
+    level: i64,
+    gold: i64,
+    cash: i64,
+    #[serde(default)]
+    is_moderator: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SavedSession {
+    token: String,
+    user: UserSummary,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AuthTab {
+    SignIn,
+    Register,
+    Recover,
+}
+
+#[derive(Debug)]
+enum AuthActionResult {
+    LoggedIn(SavedSession),
+    Notice(String),
+    Error {
+        msg: String,
+        needs_verification: bool,
+        email: String,
+    },
+    SessionInvalid,
+}
+
 struct DockSyncShared {
     rust_hwnd: AtomicIsize,
     basilisk_hwnd: AtomicIsize,
@@ -105,11 +143,29 @@ struct ZyngaLauncherApp {
     server_state: Arc<Mutex<ServerState>>,
     runtime_state: Arc<Mutex<RuntimeState>>,
     dock_sync: Arc<DockSyncShared>,
-    pending_launch: Option<GameEntry>,
+    pending_launch: Option<(GameEntry, Option<String>)>,
     status_msg: Option<(String, bool)>,
     running: Option<RunningGame>,
     rust_hwnd: Option<HWND>,
     search_filter: String,
+
+    // Auth / persistent session
+    session: Option<SavedSession>,
+    auth_tab: AuthTab,
+    auth_busy: bool,
+    auth_rx: Option<mpsc::Receiver<AuthActionResult>>,
+    auth_notice: Option<String>,
+    auth_error: Option<String>,
+    unverified_email: Option<String>,
+
+    login_email: String,
+    login_password: String,
+    reg_email: String,
+    reg_farm_name: String,
+    reg_password: String,
+    reg_confirm: String,
+    recover_email: String,
+    recover_farm_name: String,
 }
 
 impl ZyngaLauncherApp {
@@ -125,14 +181,19 @@ impl ZyngaLauncherApp {
         let fv_logo_tex = load_logo_texture(&cc.egui_ctx);
 
         let server_state = Arc::new(Mutex::new(ServerState::Checking));
-        if let Some(fv) = catalog.games.iter().find(|g| g.id == "farmville") {
-            spawn_health_check(
-                fv.url.clone(),
-                fv.local_url.clone(),
-                Arc::clone(&server_state),
-                cc.egui_ctx.clone(),
-            );
-        }
+        let (remote_url, local_url) = catalog
+            .games
+            .iter()
+            .find(|g| g.id == "farmville")
+            .map(|fv| (fv.url.clone(), fv.local_url.clone()))
+            .unwrap_or_default();
+
+        spawn_health_check(
+            remote_url.clone(),
+            local_url.clone(),
+            Arc::clone(&server_state),
+            cc.egui_ctx.clone(),
+        );
 
         let local_rt = base_dir.join("runtime");
         let appdata_rt = appdata_runtime_dir();
@@ -156,6 +217,17 @@ impl ZyngaLauncherApp {
         });
         spawn_dock_tracker_thread(Arc::clone(&dock_sync));
 
+        let saved_session = load_saved_session();
+        let mut auth_rx = None;
+        if let Some(sess) = &saved_session {
+            auth_rx = Some(spawn_session_refresh(
+                remote_url,
+                local_url,
+                sess.token.clone(),
+                cc.egui_ctx.clone(),
+            ));
+        }
+
         Self {
             base_dir,
             catalog,
@@ -168,7 +240,33 @@ impl ZyngaLauncherApp {
             running: None,
             rust_hwnd: None,
             search_filter: String::new(),
+
+            session: saved_session,
+            auth_tab: AuthTab::SignIn,
+            auth_busy: false,
+            auth_rx,
+            auth_notice: None,
+            auth_error: None,
+            unverified_email: None,
+
+            login_email: String::new(),
+            login_password: String::new(),
+            reg_email: String::new(),
+            reg_farm_name: String::new(),
+            reg_password: String::new(),
+            reg_confirm: String::new(),
+            recover_email: String::new(),
+            recover_farm_name: String::new(),
         }
+    }
+
+    fn active_api_bases(&self) -> (String, String) {
+        self.catalog
+            .games
+            .iter()
+            .find(|g| g.id == "farmville")
+            .map(|fv| (fv.url.clone(), fv.local_url.clone()))
+            .unwrap_or_default()
     }
 
     fn ready_runtime_dir(&self) -> Option<PathBuf> {
@@ -245,19 +343,19 @@ user_pref("toolkit.telemetry.enabled", false);
         Ok((profile_dir, plugins_dir))
     }
 
-    fn choose_launch_url(&self, game: &GameEntry) -> String {
+    fn choose_launch_base(&self, game: &GameEntry) -> String {
         let state = *self.server_state.lock().unwrap();
         if state == ServerState::OnlineLocal && !game.local_url.trim().is_empty() {
-            return game.local_url.trim().to_string();
+            return game.local_url.trim().trim_end_matches('/').to_string();
         }
         if !game.url.trim().is_empty() {
-            game.url.trim().to_string()
+            game.url.trim().trim_end_matches('/').to_string()
         } else {
-            game.local_url.trim().to_string()
+            game.local_url.trim().trim_end_matches('/').to_string()
         }
     }
 
-    fn launch_game(&mut self, game: GameEntry) {
+    fn launch_game(&mut self, game: GameEntry, next_path: Option<String>) {
         let Some(runtime_dir) = self.ready_runtime_dir() else {
             self.status_msg = Some((
                 format!(
@@ -266,14 +364,14 @@ user_pref("toolkit.telemetry.enabled", false);
                 ),
                 false,
             ));
-            self.pending_launch = Some(game);
+            self.pending_launch = Some((game, next_path));
             return;
         };
 
         self.stop_running_game();
 
-        let target_url = self.choose_launch_url(&game);
-        if target_url.is_empty() {
+        let base_url = self.choose_launch_base(&game);
+        if base_url.is_empty() {
             self.status_msg = Some((
                 format!(
                     "{} server is not configured yet. Add its server URL in games.json to enable it.",
@@ -283,6 +381,16 @@ user_pref("toolkit.telemetry.enabled", false);
             ));
             return;
         }
+
+        let target_url = if let Some(sess) = &self.session {
+            let next_q = next_path
+                .as_deref()
+                .map(|p| format!("&next={p}"))
+                .unwrap_or_default();
+            format!("{base_url}/launcher-play?token={}{next_q}", sess.token)
+        } else {
+            format!("{base_url}/")
+        };
 
         let basilisk_exe = runtime_dir.join("basilisk").join("basilisk.exe");
         if !basilisk_exe.exists() {
@@ -325,7 +433,7 @@ user_pref("toolkit.telemetry.enabled", false);
                 self.dock_sync.docked.store(true, Ordering::SeqCst);
                 self.running = Some(RunningGame {
                     game,
-                    active_url: target_url,
+                    active_url: base_url,
                     child: Some(child),
                     spawned_pid,
                     pre_existing_windows,
@@ -357,6 +465,15 @@ user_pref("toolkit.telemetry.enabled", false);
                 let _ = child.wait();
             }
         }
+    }
+
+    fn logout(&mut self) {
+        self.stop_running_game();
+        self.session = None;
+        clear_saved_session();
+        self.auth_notice = Some("You have been signed out.".to_string());
+        self.auth_error = None;
+        self.auth_tab = AuthTab::SignIn;
     }
 
     fn sync_embedded_window(&mut self, pixels_per_point: f32) {
@@ -422,6 +539,47 @@ user_pref("toolkit.telemetry.enabled", false);
             undock_hwnd(b_hwnd);
         }
     }
+
+    fn poll_auth_responses(&mut self) {
+        let Some(rx) = &self.auth_rx else {
+            return;
+        };
+        if let Ok(res) = rx.try_recv() {
+            self.auth_busy = false;
+            self.auth_rx = None;
+            match res {
+                AuthActionResult::LoggedIn(sess) => {
+                    save_session_to_disk(&sess);
+                    self.session = Some(sess);
+                    self.auth_error = None;
+                    self.auth_notice = None;
+                    self.unverified_email = None;
+                    self.login_password.clear();
+                    self.reg_password.clear();
+                    self.reg_confirm.clear();
+                }
+                AuthActionResult::Notice(msg) => {
+                    self.auth_notice = Some(msg);
+                    self.auth_error = None;
+                    self.unverified_email = None;
+                    self.auth_tab = AuthTab::SignIn;
+                }
+                AuthActionResult::Error {
+                    msg,
+                    needs_verification,
+                    email,
+                } => {
+                    self.auth_error = Some(msg);
+                    self.auth_notice = None;
+                    self.unverified_email = if needs_verification { Some(email) } else { None };
+                }
+                AuthActionResult::SessionInvalid => {
+                    self.session = None;
+                    clear_saved_session();
+                }
+            }
+        }
+    }
 }
 
 impl Drop for ZyngaLauncherApp {
@@ -447,9 +605,11 @@ impl eframe::App for ZyngaLauncherApp {
             }
         }
 
+        self.poll_auth_responses();
+
         if self.pending_launch.is_some() && self.ready_runtime_dir().is_some() {
-            if let Some(g) = self.pending_launch.take() {
-                self.launch_game(g);
+            if let Some((g, next_p)) = self.pending_launch.take() {
+                self.launch_game(g, next_p);
             }
         }
 
@@ -458,7 +618,9 @@ impl eframe::App for ZyngaLauncherApp {
             ctx.request_repaint_after(Duration::from_millis(120));
         }
 
-        if self.running.is_some() {
+        if self.session.is_none() {
+            self.render_auth_view(ctx);
+        } else if self.running.is_some() {
             self.render_ingame_view(ctx);
         } else {
             self.render_menu_view(ctx);
@@ -467,6 +629,471 @@ impl eframe::App for ZyngaLauncherApp {
 }
 
 impl ZyngaLauncherApp {
+    fn render_auth_view(&mut self, ctx: &egui::Context) {
+        egui::TopBottomPanel::top("auth_header")
+            .exact_height(60.0)
+            .frame(
+                egui::Frame::NONE
+                    .fill(Color32::from_rgb(18, 23, 33))
+                    .inner_margin(egui::Margin::symmetric(24, 12))
+                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(38, 46, 62))),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal_centered(|ui| {
+                    egui::Frame::NONE
+                        .fill(Color32::from_rgb(220, 38, 38))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(egui::Margin::symmetric(10, 6))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new("fbclassic")
+                                    .size(14.5)
+                                    .strong()
+                                    .color(Color32::WHITE),
+                            );
+                        });
+                    ui.add_space(10.0);
+                    ui.label(
+                        RichText::new(&self.catalog.app_title)
+                            .size(18.0)
+                            .strong()
+                            .color(Color32::WHITE),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        self.render_server_pill(ui);
+                    });
+                });
+            });
+
+        egui::TopBottomPanel::bottom("auth_footer")
+            .exact_height(34.0)
+            .frame(
+                egui::Frame::NONE
+                    .fill(Color32::from_rgb(15, 19, 28))
+                    .inner_margin(egui::Margin::symmetric(24, 6))
+                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(32, 39, 54))),
+            )
+            .show(ctx, |ui| {
+                self.render_runtime_footer(ui);
+            });
+
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE.fill(Color32::from_rgb(13, 17, 24)))
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    ui.add_space(28.0);
+                    ui.vertical_centered(|ui| {
+                        if let Some(tex) = &self.fv_logo_tex {
+                            let max_w = 210.0;
+                            let aspect = tex.size_vec2().y / tex.size_vec2().x.max(1.0);
+                            ui.add(
+                                egui::Image::new(tex)
+                                    .fit_to_exact_size(Vec2::new(max_w, max_w * aspect))
+                                    .corner_radius(CornerRadius::same(8)),
+                            );
+                            ui.add_space(16.0);
+                        }
+
+                        egui::Frame::NONE
+                            .fill(Color32::from_rgb(20, 26, 37))
+                            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(45, 55, 72)))
+                            .corner_radius(CornerRadius::same(12))
+                            .inner_margin(egui::Margin::symmetric(26, 22))
+                            .show(ui, |ui| {
+                                ui.set_width(390.0);
+
+                                // Tabs
+                                ui.horizontal(|ui| {
+                                    let tab_btn = |ui: &mut egui::Ui, label: &str, active: bool| {
+                                        let bg = if active {
+                                            Color32::from_rgb(38, 99, 235)
+                                        } else {
+                                            Color32::from_rgb(30, 38, 52)
+                                        };
+                                        ui.add(
+                                            egui::Button::new(
+                                                RichText::new(label)
+                                                    .size(13.0)
+                                                    .strong()
+                                                    .color(Color32::WHITE),
+                                            )
+                                            .fill(bg)
+                                            .min_size(Vec2::new(124.0, 32.0))
+                                            .corner_radius(CornerRadius::same(6)),
+                                        )
+                                    };
+                                    if tab_btn(ui, "Sign In", self.auth_tab == AuthTab::SignIn)
+                                        .clicked()
+                                    {
+                                        self.auth_tab = AuthTab::SignIn;
+                                        self.auth_error = None;
+                                    }
+                                    if tab_btn(
+                                        ui,
+                                        "Create Account",
+                                        self.auth_tab == AuthTab::Register,
+                                    )
+                                    .clicked()
+                                    {
+                                        self.auth_tab = AuthTab::Register;
+                                        self.auth_error = None;
+                                    }
+                                    if tab_btn(ui, "Recover", self.auth_tab == AuthTab::Recover)
+                                        .clicked()
+                                    {
+                                        self.auth_tab = AuthTab::Recover;
+                                        self.auth_error = None;
+                                    }
+                                });
+
+                                ui.add_space(14.0);
+
+                                if let Some(notice) = &self.auth_notice {
+                                    egui::Frame::NONE
+                                        .fill(Color32::from_rgb(20, 55, 38))
+                                        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(40, 167, 69)))
+                                        .corner_radius(CornerRadius::same(6))
+                                        .inner_margin(egui::Margin::symmetric(10, 8))
+                                        .show(ui, |ui| {
+                                            ui.label(
+                                                RichText::new(notice)
+                                                    .size(12.5)
+                                                    .color(Color32::WHITE),
+                                            );
+                                        });
+                                    ui.add_space(10.0);
+                                }
+
+                                if let Some(err) = &self.auth_error {
+                                    egui::Frame::NONE
+                                        .fill(Color32::from_rgb(69, 20, 26))
+                                        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(220, 53, 69)))
+                                        .corner_radius(CornerRadius::same(6))
+                                        .inner_margin(egui::Margin::symmetric(10, 8))
+                                        .show(ui, |ui| {
+                                            ui.label(
+                                                RichText::new(err).size(12.5).color(Color32::WHITE),
+                                            );
+                                        });
+                                    ui.add_space(10.0);
+                                }
+
+                                match self.auth_tab {
+                                    AuthTab::SignIn => self.render_signin_form(ui, ctx),
+                                    AuthTab::Register => self.render_register_form(ui, ctx),
+                                    AuthTab::Recover => self.render_recover_form(ui, ctx),
+                                }
+                            });
+                    });
+                    ui.add_space(24.0);
+                });
+            });
+    }
+
+    fn render_signin_form(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        ui.label(
+            RichText::new("Sign in once to access the Games Hub")
+                .size(13.0)
+                .color(Color32::from_rgb(203, 213, 225)),
+        );
+        ui.add_space(8.0);
+
+        ui.add(
+            egui::TextEdit::singleline(&mut self.login_email)
+                .hint_text("Email address")
+                .desired_width(f32::INFINITY),
+        );
+        ui.add_space(8.0);
+        let pw_resp = ui.add(
+            egui::TextEdit::singleline(&mut self.login_password)
+                .hint_text("Password")
+                .password(true)
+                .desired_width(f32::INFINITY),
+        );
+        let enter_pressed =
+            pw_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+
+        ui.add_space(12.0);
+        let submit = ui.add_enabled(
+            !self.auth_busy,
+            egui::Button::new(
+                RichText::new(if self.auth_busy {
+                    "Signing in..."
+                } else {
+                    "Sign In"
+                })
+                .size(14.5)
+                .strong()
+                .color(Color32::WHITE),
+            )
+            .fill(Color32::from_rgb(66, 183, 42))
+            .min_size(Vec2::new(390.0, 36.0))
+            .corner_radius(CornerRadius::same(6)),
+        );
+
+        if (submit.clicked() || enter_pressed) && !self.auth_busy {
+            let (remote, local) = self.active_api_bases();
+            let payload = serde_json::json!({
+                "email": self.login_email.trim(),
+                "password": self.login_password,
+            });
+            self.auth_busy = true;
+            self.auth_rx = Some(spawn_auth_post(
+                remote,
+                local,
+                "/api/login",
+                payload,
+                ctx.clone(),
+            ));
+        }
+
+        if let Some(email) = self.unverified_email.clone() {
+            ui.add_space(8.0);
+            if ui
+                .add_enabled(
+                    !self.auth_busy,
+                    egui::Button::new(
+                        RichText::new("Resend Verification Email")
+                            .size(12.5)
+                            .color(Color32::WHITE),
+                    )
+                    .fill(Color32::from_rgb(55, 65, 85))
+                    .min_size(Vec2::new(390.0, 30.0))
+                    .corner_radius(CornerRadius::same(6)),
+                )
+                .clicked()
+            {
+                let (remote, local) = self.active_api_bases();
+                self.auth_busy = true;
+                self.auth_rx = Some(spawn_auth_post(
+                    remote,
+                    local,
+                    "/api/resend-verification",
+                    serde_json::json!({ "email": email }),
+                    ctx.clone(),
+                ));
+            }
+        }
+    }
+
+    fn render_register_form(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        ui.label(
+            RichText::new("Create your private farm account")
+                .size(13.0)
+                .color(Color32::from_rgb(203, 213, 225)),
+        );
+        ui.add_space(8.0);
+
+        ui.add(
+            egui::TextEdit::singleline(&mut self.reg_email)
+                .hint_text("Email address")
+                .desired_width(f32::INFINITY),
+        );
+        ui.add_space(8.0);
+        ui.add(
+            egui::TextEdit::singleline(&mut self.reg_farm_name)
+                .hint_text("Unique Farm Name (2-32 chars)")
+                .desired_width(f32::INFINITY),
+        );
+        ui.add_space(8.0);
+        ui.add(
+            egui::TextEdit::singleline(&mut self.reg_password)
+                .hint_text("Password (4+ characters)")
+                .password(true)
+                .desired_width(f32::INFINITY),
+        );
+        ui.add_space(8.0);
+        ui.add(
+            egui::TextEdit::singleline(&mut self.reg_confirm)
+                .hint_text("Confirm Password")
+                .password(true)
+                .desired_width(f32::INFINITY),
+        );
+        ui.add_space(12.0);
+
+        if ui
+            .add_enabled(
+                !self.auth_busy,
+                egui::Button::new(
+                    RichText::new(if self.auth_busy {
+                        "Creating Account..."
+                    } else {
+                        "Create Account"
+                    })
+                    .size(14.5)
+                    .strong()
+                    .color(Color32::WHITE),
+                )
+                .fill(Color32::from_rgb(38, 99, 235))
+                .min_size(Vec2::new(390.0, 36.0))
+                .corner_radius(CornerRadius::same(6)),
+            )
+            .clicked()
+        {
+            let (remote, local) = self.active_api_bases();
+            let payload = serde_json::json!({
+                "email": self.reg_email.trim(),
+                "username": self.reg_farm_name.trim(),
+                "password": self.reg_password,
+                "confirm_password": self.reg_confirm,
+            });
+            self.auth_busy = true;
+            self.auth_rx = Some(spawn_auth_post(
+                remote,
+                local,
+                "/api/register",
+                payload,
+                ctx.clone(),
+            ));
+        }
+    }
+
+    fn render_recover_form(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        ui.label(
+            RichText::new("Forgot Password")
+                .size(13.0)
+                .strong()
+                .color(Color32::WHITE),
+        );
+        ui.add_space(4.0);
+        ui.add(
+            egui::TextEdit::singleline(&mut self.recover_email)
+                .hint_text("Enter your account email")
+                .desired_width(f32::INFINITY),
+        );
+        ui.add_space(6.0);
+        if ui
+            .add_enabled(
+                !self.auth_busy,
+                egui::Button::new(
+                    RichText::new("Email Password Reset Link")
+                        .size(12.5)
+                        .color(Color32::WHITE),
+                )
+                .fill(Color32::from_rgb(55, 65, 85))
+                .min_size(Vec2::new(390.0, 30.0))
+                .corner_radius(CornerRadius::same(6)),
+            )
+            .clicked()
+        {
+            let (remote, local) = self.active_api_bases();
+            self.auth_busy = true;
+            self.auth_rx = Some(spawn_auth_post(
+                remote,
+                local,
+                "/api/forgot-password",
+                serde_json::json!({ "email": self.recover_email.trim() }),
+                ctx.clone(),
+            ));
+        }
+
+        ui.add_space(16.0);
+        ui.label(
+            RichText::new("Forgot Email Address")
+                .size(13.0)
+                .strong()
+                .color(Color32::WHITE),
+        );
+        ui.add_space(4.0);
+        ui.add(
+            egui::TextEdit::singleline(&mut self.recover_farm_name)
+                .hint_text("Enter your Farm Name")
+                .desired_width(f32::INFINITY),
+        );
+        ui.add_space(6.0);
+        if ui
+            .add_enabled(
+                !self.auth_busy,
+                egui::Button::new(
+                    RichText::new("Email My Registered Address")
+                        .size(12.5)
+                        .color(Color32::WHITE),
+                )
+                .fill(Color32::from_rgb(55, 65, 85))
+                .min_size(Vec2::new(390.0, 30.0))
+                .corner_radius(CornerRadius::same(6)),
+            )
+            .clicked()
+        {
+            let (remote, local) = self.active_api_bases();
+            self.auth_busy = true;
+            self.auth_rx = Some(spawn_auth_post(
+                remote,
+                local,
+                "/api/forgot-email",
+                serde_json::json!({ "farm_name": self.recover_farm_name.trim() }),
+                ctx.clone(),
+            ));
+        }
+    }
+
+    fn render_server_pill(&self, ui: &mut egui::Ui) {
+        let state = *self.server_state.lock().unwrap();
+        let (dot_color, status_text) = match state {
+            ServerState::Checking => (
+                Color32::from_rgb(250, 204, 21),
+                "Checking FarmVille Server...",
+            ),
+            ServerState::OnlineRemote => (Color32::from_rgb(52, 211, 153), "FarmVille Online"),
+            ServerState::OnlineLocal => {
+                (Color32::from_rgb(52, 211, 153), "FarmVille Local Server")
+            }
+            ServerState::Offline => (Color32::from_rgb(248, 113, 113), "Server Unreachable"),
+        };
+
+        egui::Frame::NONE
+            .fill(Color32::from_rgb(28, 35, 50))
+            .corner_radius(CornerRadius::same(14))
+            .inner_margin(egui::Margin::symmetric(12, 6))
+            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(48, 58, 78)))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    draw_status_dot(ui, dot_color);
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(status_text)
+                            .size(12.0)
+                            .strong()
+                            .color(Color32::from_rgb(226, 232, 240)),
+                    );
+                });
+            });
+    }
+
+    fn render_runtime_footer(&self, ui: &mut egui::Ui) {
+        ui.horizontal_centered(|ui| {
+            let rt_guard = self.runtime_state.lock().unwrap().clone();
+            match rt_guard {
+                RuntimeState::Ready(_) => {
+                    ui.label(
+                        RichText::new("Runtime Ready: Built-in Basilisk 64-bit + Adobe Flash Player 32.0.0.371 (NPAPI)")
+                            .size(11.5)
+                            .color(Color32::from_rgb(148, 163, 184)),
+                    );
+                }
+                RuntimeState::Extracting(pct) => {
+                    ui.spinner();
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(format!(
+                            "First-time setup: Unpacking built-in Basilisk & Flash Player ({:.0}%)...",
+                            pct * 100.0
+                        ))
+                        .size(11.5)
+                        .color(Color32::from_rgb(250, 204, 21)),
+                    );
+                }
+                RuntimeState::Failed(err) => {
+                    ui.label(
+                        RichText::new(format!("Runtime error: {err}"))
+                            .size(11.5)
+                            .color(Color32::from_rgb(248, 113, 113)),
+                    );
+                }
+            }
+        });
+    }
+
     fn render_ingame_view(&mut self, ctx: &egui::Context) {
         let mut go_back = false;
         let mut restart_game: Option<GameEntry> = None;
@@ -616,12 +1243,15 @@ impl ZyngaLauncherApp {
             self.stop_running_game();
         }
         if let Some(g) = restart_game {
-            self.launch_game(g);
+            self.launch_game(g, None);
         }
     }
 
     fn render_menu_view(&mut self, ctx: &egui::Context) {
-        let mut to_launch: Option<GameEntry> = None;
+        let mut to_launch: Option<(GameEntry, Option<String>)> = None;
+        let mut do_logout = false;
+
+        let user_opt = self.session.as_ref().map(|s| s.user.clone());
 
         egui::TopBottomPanel::top("menu_header")
             .exact_height(64.0)
@@ -639,8 +1269,8 @@ impl ZyngaLauncherApp {
                         .inner_margin(egui::Margin::symmetric(10, 6))
                         .show(ui, |ui| {
                             ui.label(
-                                RichText::new("ZYNGA")
-                                    .size(15.0)
+                                RichText::new("fbclassic")
+                                    .size(14.5)
                                     .strong()
                                     .color(Color32::WHITE),
                             );
@@ -650,60 +1280,69 @@ impl ZyngaLauncherApp {
                     ui.vertical(|ui| {
                         ui.label(
                             RichText::new(&self.catalog.app_title)
-                                .size(18.0)
+                                .size(17.0)
                                 .strong()
                                 .color(Color32::WHITE),
                         );
-                        ui.label(
-                            RichText::new(
-                                "Select a classic game to launch instantly with built-in Basilisk & Flash",
-                            )
-                            .size(11.5)
-                            .color(Color32::from_rgb(148, 163, 184)),
-                        );
+                        if let Some(u) = &user_opt {
+                            ui.label(
+                                RichText::new(format!(
+                                    "Signed in as {}  |  Lv {}  |  {} Coins  |  {} FV Cash",
+                                    u.farm_name, u.level, u.gold, u.cash
+                                ))
+                                .size(11.5)
+                                .color(Color32::from_rgb(148, 163, 184)),
+                            );
+                        }
                     });
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let state = *self.server_state.lock().unwrap();
-                        let (dot_color, status_text) = match state {
-                            ServerState::Checking => (
-                                Color32::from_rgb(250, 204, 21),
-                                "Checking FarmVille Server...",
-                            ),
-                            ServerState::OnlineRemote => {
-                                (Color32::from_rgb(52, 211, 153), "FarmVille Online")
-                            }
-                            ServerState::OnlineLocal => {
-                                (Color32::from_rgb(52, 211, 153), "FarmVille Local Server")
-                            }
-                            ServerState::Offline => {
-                                (Color32::from_rgb(248, 113, 113), "Server Unreachable")
-                            }
-                        };
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("Log Out").size(12.0).color(Color32::WHITE),
+                                )
+                                .fill(Color32::from_rgb(55, 65, 85))
+                                .corner_radius(CornerRadius::same(6)),
+                            )
+                            .clicked()
+                        {
+                            do_logout = true;
+                        }
 
-                        egui::Frame::NONE
-                            .fill(Color32::from_rgb(28, 35, 50))
-                            .corner_radius(CornerRadius::same(14))
-                            .inner_margin(egui::Margin::symmetric(12, 6))
-                            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(48, 58, 78)))
-                            .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    draw_status_dot(ui, dot_color);
-                                    ui.add_space(4.0);
-                                    ui.label(
-                                        RichText::new(status_text)
-                                            .size(12.0)
-                                            .strong()
-                                            .color(Color32::from_rgb(226, 232, 240)),
-                                    );
-                                });
-                            });
+                        if let Some(u) = &user_opt {
+                            if u.is_moderator {
+                                ui.add_space(6.0);
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new("Mod Panel")
+                                                .size(12.0)
+                                                .strong()
+                                                .color(Color32::WHITE),
+                                        )
+                                        .fill(Color32::from_rgb(38, 99, 235))
+                                        .corner_radius(CornerRadius::same(6)),
+                                    )
+                                    .clicked()
+                                {
+                                    if let Some(fv) =
+                                        self.catalog.games.iter().find(|g| g.id == "farmville")
+                                    {
+                                        to_launch = Some((fv.clone(), Some("/mod".to_string())));
+                                    }
+                                }
+                            }
+                        }
 
-                        ui.add_space(12.0);
+                        ui.add_space(8.0);
+                        self.render_server_pill(ui);
+
+                        ui.add_space(10.0);
                         ui.add(
                             egui::TextEdit::singleline(&mut self.search_filter)
-                                .hint_text("Search Zynga games...")
-                                .desired_width(190.0),
+                                .hint_text("Search games...")
+                                .desired_width(150.0),
                         );
                     });
                 });
@@ -718,37 +1357,7 @@ impl ZyngaLauncherApp {
                     .stroke(Stroke::new(1.0_f32, Color32::from_rgb(32, 39, 54))),
             )
             .show(ctx, |ui| {
-                ui.horizontal_centered(|ui| {
-                    let rt_guard = self.runtime_state.lock().unwrap().clone();
-                    match rt_guard {
-                        RuntimeState::Ready(_) => {
-                            ui.label(
-                                RichText::new("Runtime Ready: Built-in Basilisk 64-bit + Adobe Flash Player 32.0.0.371 (NPAPI)")
-                                    .size(11.5)
-                                    .color(Color32::from_rgb(148, 163, 184)),
-                            );
-                        }
-                        RuntimeState::Extracting(pct) => {
-                            ui.spinner();
-                            ui.add_space(6.0);
-                            ui.label(
-                                RichText::new(format!(
-                                    "First-time setup: Unpacking built-in Basilisk & Flash Player ({:.0}%)...",
-                                    pct * 100.0
-                                ))
-                                .size(11.5)
-                                .color(Color32::from_rgb(250, 204, 21)),
-                            );
-                        }
-                        RuntimeState::Failed(err) => {
-                            ui.label(
-                                RichText::new(format!("Runtime error: {err}"))
-                                    .size(11.5)
-                                    .color(Color32::from_rgb(248, 113, 113)),
-                            );
-                        }
-                    }
-                });
+                self.render_runtime_footer(ui);
             });
 
         egui::CentralPanel::default()
@@ -871,7 +1480,7 @@ impl ZyngaLauncherApp {
                                                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                                                 .clicked()
                                             {
-                                                to_launch = Some(featured.clone());
+                                                to_launch = Some((featured.clone(), None));
                                             }
                                         });
                                     });
@@ -881,7 +1490,7 @@ impl ZyngaLauncherApp {
                         }
 
                         ui.label(
-                            RichText::new("Zynga Classic Library")
+                            RichText::new("Classic Games Library")
                                 .size(16.5)
                                 .strong()
                                 .color(Color32::from_rgb(226, 232, 240)),
@@ -921,8 +1530,10 @@ impl ZyngaLauncherApp {
             });
 
         let _ = &self.base_dir;
-        if let Some(game) = to_launch {
-            self.launch_game(game);
+        if do_logout {
+            self.logout();
+        } else if let Some((game, next_p)) = to_launch {
+            self.launch_game(game, next_p);
         }
     }
 
@@ -931,7 +1542,7 @@ impl ZyngaLauncherApp {
         ui: &mut egui::Ui,
         game: &GameEntry,
         card_w: f32,
-        to_launch: &mut Option<GameEntry>,
+        to_launch: &mut Option<(GameEntry, Option<String>)>,
     ) {
         let accent = Color32::from_rgb(game.accent_rgb[0], game.accent_rgb[1], game.accent_rgb[2]);
         let is_playable = game.enabled && (!game.url.is_empty() || !game.local_url.is_empty());
@@ -1015,7 +1626,7 @@ impl ZyngaLauncherApp {
                             .on_hover_cursor(egui::CursorIcon::PointingHand)
                             .clicked()
                         {
-                            *to_launch = Some(game.clone());
+                            *to_launch = Some((game.clone(), None));
                         }
                     } else {
                         let btn = egui::Button::new(
@@ -1031,6 +1642,184 @@ impl ZyngaLauncherApp {
                     }
                 });
             });
+    }
+}
+
+fn session_file_path() -> PathBuf {
+    if let Ok(local_app_data) = env::var("LOCALAPPDATA") {
+        PathBuf::from(local_app_data)
+            .join("ZyngaGamesHub")
+            .join("session.json")
+    } else {
+        env::temp_dir().join("ZyngaGamesHub").join("session.json")
+    }
+}
+
+fn load_saved_session() -> Option<SavedSession> {
+    let path = session_file_path();
+    let txt = fs::read_to_string(path).ok()?;
+    serde_json::from_str::<SavedSession>(&txt).ok()
+}
+
+fn save_session_to_disk(sess: &SavedSession) {
+    let path = session_file_path();
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(json_str) = serde_json::to_string_pretty(sess) {
+        let _ = fs::write(path, json_str);
+    }
+}
+
+fn clear_saved_session() {
+    let _ = fs::remove_file(session_file_path());
+}
+
+fn build_http_agent() -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs(12))
+        .user_agent(LAUNCHER_USER_AGENT)
+        .build()
+}
+
+fn pick_reachable_base(agent: &ureq::Agent, remote: &str, local: &str) -> Option<String> {
+    for candidate in [local, remote] {
+        let base = candidate.trim().trim_end_matches('/');
+        if base.is_empty() {
+            continue;
+        }
+        let health_url = format!("{base}/health");
+        if agent
+            .get(&health_url)
+            .call()
+            .map(|r| r.status() == 200)
+            .unwrap_or(false)
+        {
+            return Some(base.to_string());
+        }
+    }
+    None
+}
+
+fn spawn_session_refresh(
+    remote: String,
+    local: String,
+    token: String,
+    ctx: egui::Context,
+) -> mpsc::Receiver<AuthActionResult> {
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let agent = build_http_agent();
+        if let Some(base) = pick_reachable_base(&agent, &remote, &local) {
+            let url = format!("{base}/api/session");
+            let payload = serde_json::json!({ "token": token });
+            match agent.post(&url).send_json(payload) {
+                Ok(resp) => {
+                    if let Ok(v) = resp.into_json::<serde_json::Value>() {
+                        if v.get("ok").and_then(|b| b.as_bool()) == Some(true) {
+                            if let Ok(user) =
+                                serde_json::from_value::<UserSummary>(v["user"].clone())
+                            {
+                                let _ = tx.send(AuthActionResult::LoggedIn(SavedSession {
+                                    token,
+                                    user,
+                                }));
+                            }
+                        }
+                    }
+                }
+                Err(ureq::Error::Status(401, _)) => {
+                    let _ = tx.send(AuthActionResult::SessionInvalid);
+                }
+                Err(_) => {}
+            }
+        }
+        ctx.request_repaint();
+    });
+    rx
+}
+
+fn spawn_auth_post(
+    remote: String,
+    local: String,
+    endpoint: &'static str,
+    payload: serde_json::Value,
+    ctx: egui::Context,
+) -> mpsc::Receiver<AuthActionResult> {
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let agent = build_http_agent();
+        let Some(base) = pick_reachable_base(&agent, &remote, &local) else {
+            let _ = tx.send(AuthActionResult::Error {
+                msg: "Game server is currently offline. Please try again when the server is running.".to_string(),
+                needs_verification: false,
+                email: String::new(),
+            });
+            ctx.request_repaint();
+            return;
+        };
+
+        let url = format!("{base}{endpoint}");
+        let res = match agent.post(&url).send_json(payload) {
+            Ok(resp) => parse_auth_json(resp),
+            Err(ureq::Error::Status(_, resp)) => parse_auth_json(resp),
+            Err(e) => AuthActionResult::Error {
+                msg: format!("Connection error: {e}"),
+                needs_verification: false,
+                email: String::new(),
+            },
+        };
+        let _ = tx.send(res);
+        ctx.request_repaint();
+    });
+    rx
+}
+
+fn parse_auth_json(resp: ureq::Response) -> AuthActionResult {
+    let Ok(v) = resp.into_json::<serde_json::Value>() else {
+        return AuthActionResult::Error {
+            msg: "Invalid server response.".to_string(),
+            needs_verification: false,
+            email: String::new(),
+        };
+    };
+
+    if v.get("ok").and_then(|b| b.as_bool()) == Some(true) {
+        if let (Some(tok), Some(user_val)) = (v.get("token").and_then(|s| s.as_str()), v.get("user"))
+        {
+            if let Ok(user) = serde_json::from_value::<UserSummary>(user_val.clone()) {
+                return AuthActionResult::LoggedIn(SavedSession {
+                    token: tok.to_string(),
+                    user,
+                });
+            }
+        }
+        let msg = v
+            .get("message")
+            .and_then(|s| s.as_str())
+            .unwrap_or("Success.")
+            .to_string();
+        return AuthActionResult::Notice(msg);
+    }
+
+    let msg = v
+        .get("error")
+        .and_then(|s| s.as_str())
+        .unwrap_or("Request failed.")
+        .to_string();
+    let needs_verification = v
+        .get("needs_verification")
+        .and_then(|b| b.as_bool())
+        .unwrap_or(false);
+    let email = v
+        .get("email")
+        .and_then(|s| s.as_str())
+        .unwrap_or("")
+        .to_string();
+    AuthActionResult::Error {
+        msg,
+        needs_verification,
+        email,
     }
 }
 
@@ -1245,10 +2034,6 @@ fn compute_target_screen_rect(parent_hwnd: HWND, top_px: i32) -> Option<(i32, i3
     }
 }
 
-/// Docks Basilisk as an owned borderless top-level `WS_POPUP` window (`GWLP_HWNDPARENT = parent_hwnd`)
-/// instead of a cross-process `WS_CHILD`. Keeping Basilisk as a top-level owned popup preserves 100%
-/// native Win32 keyboard activation (`WM_ACTIVATE` / `WM_SETFOCUS` / IME / Flash input) while hiding its
-/// taskbar icon (`WS_EX_TOOLWINDOW`) and keeping it locked directly inside the launcher's viewport.
 fn attach_owned_popup(child_hwnd: HWND, parent_hwnd: HWND, top_px: i32) {
     unsafe {
         SetParent(child_hwnd, 0);
@@ -1271,8 +2056,6 @@ fn attach_owned_popup(child_hwnd: HWND, parent_hwnd: HWND, top_px: i32) {
                 | WS_DLGFRAME);
         let popup_style = stripped | WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS;
         SetWindowLongPtrW(child_hwnd, GWL_STYLE, popup_style as isize);
-
-        // Bind owner to Rust window so Z-order & minimize follow automatically
         SetWindowLongPtrW(child_hwnd, GWLP_HWNDPARENT, parent_hwnd);
 
         let (sx, sy, w, h) =
@@ -1316,9 +2099,6 @@ fn undock_hwnd(child_hwnd: HWND) {
     }
 }
 
-/// Smoothly tracks the Rust launcher's screen position & size at ~90 Hz even while the user drags
-/// the Windows title bar (when the main GUI thread is inside Win32's modal move/size loop), using
-/// `SWP_NOACTIVATE` so it never steals keyboard focus from Basilisk `<input>` fields or Flash.
 fn spawn_dock_tracker_thread(shared: Arc<DockSyncShared>) {
     thread::spawn(move || {
         let mut last_rect = (0, 0, 0, 0);

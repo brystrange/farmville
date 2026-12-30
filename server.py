@@ -123,17 +123,14 @@ def download_launcher():
         download_name="ZyngaGamesLauncher.exe",
     )
 
+LANDING_PAGE_URL = os.environ.get("LANDING_PAGE_URL", "https://fbclassic2009.web.app/").strip()
+
 @app.route("/", methods=['GET', 'POST'])
 def login():
     google_enabled = auth.is_google_oauth_enabled()
     if request.method == 'GET':
         if not _is_desktop_launcher():
-            return render_template(
-                "landing.html",
-                version=version_name,
-                launcher_available=_launcher_available(),
-                launcher_size_mb=_launcher_size_mb(),
-            )
+            return redirect(LANDING_PAGE_URL)
         if request.args.get('switch') != '1' and session.get('UID') in all_saves_uids():
             return _play_redirect(use_ruffle=False)
         return render_template("login.html", version=version_name, google_enabled=google_enabled)
@@ -461,6 +458,155 @@ def play_ruffle():
 @app.route("/health", methods=['GET'])
 def health():
     return jsonify({"status": "ok", "version": version_name})
+
+# Desktop Launcher JSON API & Handoff
+
+@app.route("/api/login", methods=['POST'])
+def api_login():
+    data = request.get_json(silent=True) or {}
+    email = data.get("email", "")
+    password = data.get("password", "")
+    uid, error, needs_verification = auth.authenticate_user(email, password)
+    if error:
+        return jsonify({
+            "ok": False,
+            "error": error,
+            "needs_verification": needs_verification,
+            "email": email.strip().lower() if needs_verification else "",
+        }), 401
+    token = auth.create_launcher_token(uid)
+    user = auth.get_account_summary_by_uid(uid)
+    return jsonify({"ok": True, "token": token, "user": user})
+
+@app.route("/api/register", methods=['POST'])
+def api_register():
+    load_saves()
+    data = request.get_json(silent=True) or {}
+    email = data.get("email", "")
+    username = data.get("username", "")
+    password = data.get("password", "")
+    confirm_password = data.get("confirm_password", "")
+    if password != confirm_password:
+        return jsonify({"ok": False, "error": "Passwords do not match."}), 400
+    uid, verify_token, error = auth.register_user(email, username, password)
+    if error:
+        return jsonify({"ok": False, "error": error}), 400
+
+    verify_url = f"{_public_base_url()}/verify?token={verify_token}"
+    ok, mail_err = mailer.send_email(
+        email.strip().lower(),
+        "Verify your FarmVille account",
+        (
+            f"Welcome to FarmVille, {username.strip()}!\n\n"
+            f"Please verify your email address once before playing by opening this link:\n"
+            f"{verify_url}\n\n"
+            f"This link expires in 24 hours."
+        ),
+    )
+    if not ok:
+        return jsonify({
+            "ok": False,
+            "error": f"Account created, but verification email could not be sent: {mail_err}",
+            "needs_verification": True,
+            "email": email.strip().lower(),
+        }), 500
+    return jsonify({
+        "ok": True,
+        "message": "Account created! Check your email and click the verification link, then sign in.",
+    })
+
+@app.route("/api/resend-verification", methods=['POST'])
+def api_resend_verification():
+    data = request.get_json(silent=True) or {}
+    email = data.get("email", "").strip().lower()
+    token, error = auth.create_resend_verification_token(email)
+    if error:
+        return jsonify({"ok": False, "error": error}), 400
+    if token:
+        verify_url = f"{_public_base_url()}/verify?token={token}"
+        ok, mail_err = mailer.send_email(
+            email,
+            "Verify your FarmVille account",
+            f"Click this link to verify your FarmVille account:\n{verify_url}\n\nThis link expires in 24 hours.",
+        )
+        if not ok:
+            return jsonify({"ok": False, "error": mail_err}), 500
+    return jsonify({
+        "ok": True,
+        "message": "If an unverified account exists for that email, a new verification link has been sent.",
+    })
+
+@app.route("/api/forgot-password", methods=['POST'])
+def api_forgot_password():
+    data = request.get_json(silent=True) or {}
+    email = data.get("email", "").strip().lower()
+    token = auth.create_password_reset_token(email)
+    if token:
+        reset_url = f"{_public_base_url()}/reset-password?token={token}"
+        ok, mail_err = mailer.send_email(
+            email,
+            "Reset your FarmVille password",
+            (
+                f"We received a request to reset your FarmVille password.\n\n"
+                f"Open this link to choose a new password (valid for 30 minutes):\n"
+                f"{reset_url}\n\n"
+                f"If you did not request this, you can ignore this email."
+            ),
+        )
+        if not ok:
+            return jsonify({"ok": False, "error": mail_err}), 500
+    return jsonify({
+        "ok": True,
+        "message": "If an account exists for that email, a password reset link has been sent.",
+    })
+
+@app.route("/api/forgot-email", methods=['POST'])
+def api_forgot_email():
+    data = request.get_json(silent=True) or {}
+    farm_name = data.get("farm_name", "").strip()
+    matches = auth.find_accounts_by_farm_name(farm_name)
+    for acc in matches:
+        ok, mail_err = mailer.send_email(
+            acc["email"],
+            "Your FarmVille Account Email",
+            (
+                f"Hello {acc['username']},\n\n"
+                f"You requested a reminder of the email address registered to your farm '{acc['username']}'.\n"
+                f"Your login email is: {acc['email']}"
+            ),
+        )
+        if not ok:
+            return jsonify({"ok": False, "error": mail_err}), 500
+    return jsonify({
+        "ok": True,
+        "message": "If a farm with that name exists, your registered email has been sent to that inbox.",
+    })
+
+@app.route("/api/session", methods=['POST'])
+def api_session():
+    data = request.get_json(silent=True) or {}
+    token = data.get("token", "")
+    uid = auth.verify_launcher_token(token)
+    if not uid:
+        return jsonify({"ok": False, "error": "Session expired. Please sign in again."}), 401
+    user = auth.get_account_summary_by_uid(uid)
+    if not user:
+        return jsonify({"ok": False, "error": "Account not found."}), 401
+    return jsonify({"ok": True, "user": user})
+
+@app.route("/launcher-play", methods=['GET'])
+def launcher_play():
+    token = request.args.get("token", "")
+    next_path = request.args.get("next", "/play.html")
+    if next_path not in ("/play.html", "/mod"):
+        next_path = "/play.html"
+    uid = auth.verify_launcher_token(token)
+    if not uid:
+        return redirect("/")
+    session.permanent = True
+    session['UID'] = uid
+    session['USE_RUFFLE'] = False
+    return redirect(next_path)
 
 @app.route("/mod", methods=['GET'])
 def mod_panel():
