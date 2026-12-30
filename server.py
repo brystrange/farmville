@@ -87,7 +87,7 @@ app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 31536000
 app.permanent_session_lifetime = timedelta(days=30)
 
 _STATIC_CACHE_PREFIXES = ("/assets/", "/embeds/", "/xml/", "/assethash/", "/img/", "/css/")
-_COMPRESSIBLE_PREFIXES = ("text/", "application/json", "application/javascript", "application/xml", "application/x-amf", "image/svg+xml")
+_COMPRESSIBLE_PREFIXES = ("text/", "application/json", "application/javascript", "application/xml", "image/svg+xml")
 
 @app.after_request
 def add_performance_cache_headers(resp: Response) -> Response:
