@@ -95,10 +95,11 @@ print (" [+] Configuring server routes...")
 # Templates
 
 def _launcher_path() -> str:
-    fb_path = os.path.join(DOWNLOADS_DIR, "fbclassicHub.exe")
-    if os.path.exists(fb_path):
-        return fb_path
-    return os.path.join(DOWNLOADS_DIR, "ZyngaGamesLauncher.exe")
+    for name in ("FBGameLauncher.exe", "fbclassicHub.exe", "ZyngaGamesLauncher.exe"):
+        p = os.path.join(DOWNLOADS_DIR, name)
+        if os.path.exists(p):
+            return p
+    return os.path.join(DOWNLOADS_DIR, "FBGameLauncher.exe")
 
 def _launcher_available() -> bool:
     return os.path.exists(_launcher_path())
@@ -116,6 +117,7 @@ def _is_desktop_launcher() -> bool:
 def inject_launcher_status():
     return {"launcher_available": _launcher_available() and not _is_desktop_launcher()}
 
+@app.route("/download/FBGameLauncher.exe", methods=['GET'])
 @app.route("/download/fbclassicHub.exe", methods=['GET'])
 @app.route("/download/ZyngaGamesLauncher.exe", methods=['GET'])
 def download_launcher():
@@ -126,7 +128,7 @@ def download_launcher():
         DOWNLOADS_DIR,
         os.path.basename(path),
         as_attachment=True,
-        download_name="fbclassicHub.exe",
+        download_name="FBGameLauncher.exe",
     )
 
 LANDING_PAGE_URL = os.environ.get("LANDING_PAGE_URL", "https://fbclassic2009.web.app/").strip()

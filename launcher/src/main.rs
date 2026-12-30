@@ -684,44 +684,46 @@ impl ClassicHubApp {
             });
 
         egui::CentralPanel::default()
-            .frame(egui::Frame::NONE.fill(BG_PAGE))
+            .frame(egui::Frame::NONE.fill(Color32::from_rgb(242, 244, 247)))
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
-                    ui.add_space(36.0);
+                    ui.add_space(48.0);
                     ui.vertical_centered(|ui| {
                         ui.label(
-                            RichText::new("Welcome to fbclassic Games Hub")
+                            RichText::new("fbclassic Games Hub")
                                 .size(22.0)
                                 .strong()
-                                .color(TEXT_DARK),
+                                .color(Color32::from_rgb(28, 42, 72)),
                         );
                         ui.add_space(4.0);
                         ui.label(
-                            RichText::new(
-                                "Sign in once with your Hub account to play all games in the library",
-                            )
-                            .size(12.5)
-                            .color(TEXT_MUTED),
+                            RichText::new("Sign in once to play all games in the Hub")
+                                .size(12.5)
+                                .color(Color32::from_rgb(102, 102, 102)),
                         );
                         ui.add_space(18.0);
 
                         egui::Frame::NONE
-                            .fill(BG_CARD)
-                            .stroke(Stroke::new(1.0_f32, BORDER_BLUE))
-                            .corner_radius(CornerRadius::same(4))
-                            .inner_margin(egui::Margin::symmetric(24, 20))
+                            .fill(Color32::WHITE)
+                            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(216, 223, 234)))
+                            .corner_radius(CornerRadius::same(8))
+                            .inner_margin(egui::Margin::symmetric(28, 24))
                             .show(ui, |ui| {
-                                ui.set_width(390.0);
+                                ui.set_width(380.0);
 
-                                // 2009 Tab Bar
+                                // Soft rounded tabs matching screenshot
                                 ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
                                     let tab_btn = |ui: &mut egui::Ui, label: &str, active: bool| {
-                                        let bg = if active { FB_BLUE } else { BG_HEADER_LIGHT };
-                                        let fg = if active { Color32::WHITE } else { FB_BLUE };
-                                        let stroke = if active {
-                                            Stroke::new(1.0_f32, FB_BLUE_DARK)
+                                        let bg = if active {
+                                            Color32::from_rgb(231, 243, 255) // #e7f3ff
                                         } else {
-                                            Stroke::new(1.0_f32, BORDER_BLUE)
+                                            Color32::from_rgb(240, 242, 245) // #f0f2f5
+                                        };
+                                        let fg = if active {
+                                            Color32::from_rgb(24, 119, 242) // #1877f2
+                                        } else {
+                                            Color32::from_rgb(85, 85, 85) // #555555
                                         };
                                         ui.add(
                                             egui::Button::new(
@@ -731,9 +733,9 @@ impl ClassicHubApp {
                                                     .color(fg),
                                             )
                                             .fill(bg)
-                                            .stroke(stroke)
-                                            .min_size(Vec2::new(124.0, 30.0))
-                                            .corner_radius(CornerRadius::same(3)),
+                                            .stroke(Stroke::NONE)
+                                            .min_size(Vec2::new(122.0, 32.0))
+                                            .corner_radius(CornerRadius::same(4)),
                                         )
                                     };
                                     if tab_btn(ui, "Sign In", self.auth_tab == AuthTab::SignIn)
@@ -760,16 +762,16 @@ impl ClassicHubApp {
                                     }
                                 });
 
-                                ui.add_space(14.0);
+                                ui.add_space(12.0);
 
                                 if let Some(notice) = &self.auth_notice {
                                     egui::Frame::NONE
                                         .fill(Color32::from_rgb(231, 243, 255))
                                         .stroke(Stroke::new(
                                             1.0_f32,
-                                            Color32::from_rgb(138, 180, 248),
+                                            Color32::from_rgb(182, 212, 254),
                                         ))
-                                        .corner_radius(CornerRadius::same(3))
+                                        .corner_radius(CornerRadius::same(5))
                                         .inner_margin(egui::Margin::symmetric(10, 8))
                                         .show(ui, |ui| {
                                             ui.label(
@@ -789,14 +791,14 @@ impl ClassicHubApp {
                                             1.0_f32,
                                             Color32::from_rgb(224, 93, 93),
                                         ))
-                                        .corner_radius(CornerRadius::same(3))
+                                        .corner_radius(CornerRadius::same(5))
                                         .inner_margin(egui::Margin::symmetric(10, 8))
                                         .show(ui, |ui| {
                                             ui.label(
                                                 RichText::new(err)
                                                     .size(12.0)
                                                     .strong()
-                                                    .color(Color32::from_rgb(155, 28, 28)),
+                                                    .color(Color32::from_rgb(176, 0, 32)),
                                             );
                                         });
                                     ui.add_space(10.0);
@@ -815,23 +817,18 @@ impl ClassicHubApp {
     }
 
     fn render_signin_form(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui.label(
-            RichText::new("Sign in with your Hub email and password:")
-                .size(12.5)
-                .color(TEXT_BODY),
-        );
-        ui.add_space(8.0);
-
         ui.add(
             egui::TextEdit::singleline(&mut self.login_email)
                 .hint_text("Email address")
+                .margin(Vec2::new(10.0, 9.0))
                 .desired_width(f32::INFINITY),
         );
-        ui.add_space(8.0);
+        ui.add_space(10.0);
         let pw_resp = ui.add(
             egui::TextEdit::singleline(&mut self.login_password)
                 .hint_text("Password")
                 .password(true)
+                .margin(Vec2::new(10.0, 9.0))
                 .desired_width(f32::INFINITY),
         );
         let enter_pressed =
@@ -850,10 +847,10 @@ impl ClassicHubApp {
                 .strong()
                 .color(Color32::WHITE),
             )
-            .fill(FB_GREEN)
-            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(59, 110, 34)))
-            .min_size(Vec2::new(390.0, 34.0))
-            .corner_radius(CornerRadius::same(3)),
+            .fill(FB_BLUE)
+            .stroke(Stroke::NONE)
+            .min_size(Vec2::new(380.0, 36.0))
+            .corner_radius(CornerRadius::same(5)),
         );
 
         if (submit.clicked() || enter_pressed) && !self.auth_busy {
@@ -872,6 +869,29 @@ impl ClassicHubApp {
             ));
         }
 
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            let link_col = Color32::from_rgb(24, 119, 242);
+            if ui
+                .add(egui::Label::new(RichText::new("Forgot password?").size(12.0).color(link_col)).sense(Sense::click()))
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+            {
+                self.auth_tab = AuthTab::Recover;
+                self.auth_error = None;
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .add(egui::Label::new(RichText::new("Forgot email?").size(12.0).color(link_col)).sense(Sense::click()))
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
+                {
+                    self.auth_tab = AuthTab::Recover;
+                    self.auth_error = None;
+                }
+            });
+        });
+
         if let Some(email) = self.unverified_email.clone() {
             ui.add_space(8.0);
             if ui
@@ -879,14 +899,14 @@ impl ClassicHubApp {
                     !self.auth_busy,
                     egui::Button::new(
                         RichText::new("Resend Verification Email")
-                            .size(12.0)
+                            .size(12.5)
                             .strong()
                             .color(TEXT_BODY),
                     )
-                    .fill(BG_HEADER_LIGHT)
-                    .stroke(Stroke::new(1.0_f32, BORDER_BLUE))
-                    .min_size(Vec2::new(390.0, 28.0))
-                    .corner_radius(CornerRadius::same(3)),
+                    .fill(Color32::from_rgb(240, 242, 245))
+                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(204, 208, 213)))
+                    .min_size(Vec2::new(380.0, 32.0))
+                    .corner_radius(CornerRadius::same(5)),
                 )
                 .clicked()
             {
@@ -904,36 +924,33 @@ impl ClassicHubApp {
     }
 
     fn render_register_form(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui.label(
-            RichText::new("Create one account for all games in the Hub:")
-                .size(12.5)
-                .color(TEXT_BODY),
-        );
-        ui.add_space(8.0);
-
         ui.add(
             egui::TextEdit::singleline(&mut self.reg_email)
                 .hint_text("Email address")
+                .margin(Vec2::new(10.0, 9.0))
                 .desired_width(f32::INFINITY),
         );
-        ui.add_space(8.0);
+        ui.add_space(10.0);
         ui.add(
             egui::TextEdit::singleline(&mut self.reg_farm_name)
-                .hint_text("Unique Player / Farm Name (2-32 chars)")
+                .hint_text("Player / Farm Name")
+                .margin(Vec2::new(10.0, 9.0))
                 .desired_width(f32::INFINITY),
         );
-        ui.add_space(8.0);
+        ui.add_space(10.0);
         ui.add(
             egui::TextEdit::singleline(&mut self.reg_password)
                 .hint_text("Password (4+ characters)")
                 .password(true)
+                .margin(Vec2::new(10.0, 9.0))
                 .desired_width(f32::INFINITY),
         );
-        ui.add_space(8.0);
+        ui.add_space(10.0);
         ui.add(
             egui::TextEdit::singleline(&mut self.reg_confirm)
                 .hint_text("Confirm Password")
                 .password(true)
+                .margin(Vec2::new(10.0, 9.0))
                 .desired_width(f32::INFINITY),
         );
         ui.add_space(12.0);
@@ -945,16 +962,16 @@ impl ClassicHubApp {
                     RichText::new(if self.auth_busy {
                         "Creating Account..."
                     } else {
-                        "Create Hub Account"
+                        "Create Account"
                     })
                     .size(14.0)
                     .strong()
                     .color(Color32::WHITE),
                 )
-                .fill(FB_BLUE_BTN)
-                .stroke(Stroke::new(1.0_f32, FB_BLUE_DARK))
-                .min_size(Vec2::new(390.0, 34.0))
-                .corner_radius(CornerRadius::same(3)),
+                .fill(FB_BLUE)
+                .stroke(Stroke::NONE)
+                .min_size(Vec2::new(380.0, 36.0))
+                .corner_radius(CornerRadius::same(5)),
             )
             .clicked()
         {
@@ -979,30 +996,31 @@ impl ClassicHubApp {
     fn render_recover_form(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.label(
             RichText::new("Forgot Password")
-                .size(12.5)
+                .size(12.0)
                 .strong()
                 .color(TEXT_DARK),
         );
-        ui.add_space(4.0);
+        ui.add_space(6.0);
         ui.add(
             egui::TextEdit::singleline(&mut self.recover_email)
                 .hint_text("Enter your account email")
+                .margin(Vec2::new(10.0, 9.0))
                 .desired_width(f32::INFINITY),
         );
-        ui.add_space(6.0);
+        ui.add_space(8.0);
         if ui
             .add_enabled(
                 !self.auth_busy,
                 egui::Button::new(
                     RichText::new("Email Password Reset Link")
-                        .size(12.0)
+                        .size(13.0)
                         .strong()
                         .color(TEXT_BODY),
                 )
-                .fill(BG_HEADER_LIGHT)
-                .stroke(Stroke::new(1.0_f32, BORDER_BLUE))
-                .min_size(Vec2::new(390.0, 28.0))
-                .corner_radius(CornerRadius::same(3)),
+                .fill(Color32::from_rgb(240, 242, 245))
+                .stroke(Stroke::new(1.0_f32, Color32::from_rgb(204, 208, 213)))
+                .min_size(Vec2::new(380.0, 34.0))
+                .corner_radius(CornerRadius::same(5)),
             )
             .clicked()
         {
@@ -1020,30 +1038,31 @@ impl ClassicHubApp {
         ui.add_space(16.0);
         ui.label(
             RichText::new("Forgot Email Address")
-                .size(12.5)
+                .size(12.0)
                 .strong()
                 .color(TEXT_DARK),
         );
-        ui.add_space(4.0);
+        ui.add_space(6.0);
         ui.add(
             egui::TextEdit::singleline(&mut self.recover_farm_name)
                 .hint_text("Enter your Player / Farm Name")
+                .margin(Vec2::new(10.0, 9.0))
                 .desired_width(f32::INFINITY),
         );
-        ui.add_space(6.0);
+        ui.add_space(8.0);
         if ui
             .add_enabled(
                 !self.auth_busy,
                 egui::Button::new(
                     RichText::new("Email My Registered Address")
-                        .size(12.0)
+                        .size(13.0)
                         .strong()
                         .color(TEXT_BODY),
                 )
-                .fill(BG_HEADER_LIGHT)
-                .stroke(Stroke::new(1.0_f32, BORDER_BLUE))
-                .min_size(Vec2::new(390.0, 28.0))
-                .corner_radius(CornerRadius::same(3)),
+                .fill(Color32::from_rgb(240, 242, 245))
+                .stroke(Stroke::new(1.0_f32, Color32::from_rgb(204, 208, 213)))
+                .min_size(Vec2::new(380.0, 34.0))
+                .corner_radius(CornerRadius::same(5)),
             )
             .clicked()
         {
