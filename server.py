@@ -402,14 +402,20 @@ def play():
     
     if session['UID'] not in all_saves_uids():
         return redirect("/")
-    
+
     UID = session['UID']
+    standing_err = auth.check_account_standing(UID)
+    if standing_err:
+        session.pop('UID', default=None)
+        return render_template("login.html", version=version_name, error=standing_err, google_enabled=auth.is_google_oauth_enabled()), 403
+
     print("[PLAY] UID:", UID)
     return render_template("play.html", 
         version=version_name,
         base_url=_request_base_url(),
         server_time=timestamp_now(),
         debug="true",
+        is_moderator=auth.is_moderator_uid(UID),
         user={
             "uid": UID,
             "name": save_info(UID)["name"],
@@ -430,6 +436,11 @@ def play_ruffle():
         return redirect("/")
 
     UID = session['UID']
+    standing_err = auth.check_account_standing(UID)
+    if standing_err:
+        session.pop('UID', default=None)
+        return render_template("login.html", version=version_name, error=standing_err, google_enabled=auth.is_google_oauth_enabled()), 403
+
     print("[PLAY_RUFFLE] UID:", UID)
     return render_template("ruffle.html",
         version=version_name,
@@ -450,6 +461,64 @@ def play_ruffle():
 @app.route("/health", methods=['GET'])
 def health():
     return jsonify({"status": "ok", "version": version_name})
+
+@app.route("/mod", methods=['GET'])
+def mod_panel():
+    uid = session.get('UID')
+    if not uid:
+        return redirect("/")
+    if not auth.is_moderator_uid(uid):
+        return Response("Forbidden: Moderator access only.", status=403)
+
+    q = request.args.get("q", "").strip()
+    try:
+        page = int(request.args.get("page", 1))
+    except ValueError:
+        page = 1
+    data = auth.list_users_paginated(query=q, page=page, per_page=10)
+    notice = request.args.get("notice", "")
+    err = request.args.get("error", "")
+    return render_template(
+        "mod.html",
+        version=version_name,
+        notice=notice,
+        error=err,
+        **data,
+    )
+
+@app.route("/mod/action", methods=['POST'])
+def mod_action():
+    mod_uid = session.get('UID')
+    if not mod_uid:
+        return redirect("/")
+    if not auth.is_moderator_uid(mod_uid):
+        return Response("Forbidden: Moderator access only.", status=403)
+
+    target_uid = request.form.get("uid", "").strip()
+    action = request.form.get("action", "").strip()
+    q = request.form.get("q", "").strip()
+    page = request.form.get("page", "1").strip()
+
+    if action in ("ban", "suspend", "activate"):
+        reason = request.form.get("reason", "")
+        try:
+            hours = int(request.form.get("hours") or 24)
+        except ValueError:
+            hours = 24
+        ok, msg = auth.set_account_status(target_uid, action, reason=reason, suspend_hours=hours)
+    elif action == "currency":
+        try:
+            gold_delta = int(request.form.get("gold_delta") or 0)
+            cash_delta = int(request.form.get("cash_delta") or 0)
+        except ValueError:
+            ok, msg = False, "Coins and FV Cash amounts must be whole numbers."
+        else:
+            ok, msg = auth.adjust_player_currency(target_uid, gold_delta=gold_delta, cash_delta=cash_delta)
+    else:
+        ok, msg = False, "Invalid action."
+
+    param_key = "notice" if ok else "error"
+    return redirect(f"/mod?{urlencode({'q': q, 'page': page, param_key: msg})}")
 
 @app.route("/new.html")
 def new():
@@ -625,6 +694,8 @@ def flashservices_gateway():
         UID = resp_msg.bodies[0][1].body[0]["uid"]
         if 'UID' not in session or session['UID'] != UID:
             return Response("Unauthorized", status=401)
+        if auth.check_account_standing(UID):
+            return Response("Forbidden", status=403)
 
         response = {
             "errorType": 0,

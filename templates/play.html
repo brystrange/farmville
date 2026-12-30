@@ -2805,7 +2805,7 @@
                 <!-- SESSION HEADER -->
                 <div id="header" style="width: 850px; margin-top: 50px;">
                     <div id="session" style="float: right; font-size: 14px;">
-                        <p style="display:inline">Welcome <b>{{save_info.name}}</b>! {{save_info.xp}} xp (<a href="/">Log Out</a>)</p>
+                        <p style="display:inline">Welcome <b>{{save_info.name}}</b>! {{save_info.xp}} xp (<a href="/logout">Log Out</a>{% if is_moderator %} | <a href="/mod">Mod Panel</a>{% endif %})</p>
                     </div>
                 </div>
                 <br>

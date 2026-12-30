@@ -1,17 +1,22 @@
 import json
+import math
 import os
 import re
 import secrets
 import threading
 import time
+from datetime import datetime, timezone
 from werkzeug.security import generate_password_hash, check_password_hash
 
 from bundle import BASE_DIR
-from player import new_village, all_saves_uids, all_saves_info, load_saves
+from game_settings import xp_to_level
+from player import new_village, all_saves_uids, all_saves_info, load_saves, session as get_save_session, save_session
 
 ACCOUNTS_FILE = os.path.join(BASE_DIR, "accounts.json")
 SECRET_KEY_FILE = os.path.join(BASE_DIR, ".secret_key")
 GOOGLE_OAUTH_FILE = os.path.join(BASE_DIR, "google_oauth.json")
+MODERATOR_CONFIG_FILE = os.path.join(BASE_DIR, "moderator_config.json")
+DEFAULT_MODERATOR_EMAILS = {"bryankeithmayor1@gmail.com"}
 
 _auth_lock = threading.Lock()
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
@@ -177,6 +182,10 @@ def authenticate_user(email: str, password: str) -> tuple[str | None, str | None
         return None, "Please verify your email address before playing.", True
 
     uid = account["uid"]
+    standing_err = check_account_standing(uid)
+    if standing_err:
+        return None, standing_err, False
+
     if uid not in all_saves_uids():
         load_saves()
         if uid not in all_saves_uids():
@@ -234,6 +243,10 @@ def authenticate_google_user(email: str, google_sub: str, display_name: str) -> 
                 "reset_expires": 0,
             }
             _save_accounts(accounts)
+
+    standing_err = check_account_standing(uid)
+    if standing_err:
+        return None, standing_err
 
     if uid not in all_saves_uids():
         load_saves()
@@ -299,3 +312,199 @@ def find_accounts_by_farm_name(farm_name: str) -> list[dict]:
             for acc in accounts.values()
             if (acc.get("username") or "").strip().lower() == target
         ]
+
+
+# Moderator & Account Standing Helpers
+
+def get_moderator_emails() -> set[str]:
+    """Return lowercase set of authorized moderator emails."""
+    env_val = os.environ.get("MODERATOR_EMAILS", "").strip()
+    if env_val:
+        return {e.strip().lower() for e in env_val.split(",") if e.strip()}
+    if os.path.exists(MODERATOR_CONFIG_FILE):
+        try:
+            with open(MODERATOR_CONFIG_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            emails = {str(e).strip().lower() for e in data.get("emails", []) if str(e).strip()}
+            if emails:
+                return emails
+        except Exception:
+            pass
+    return set(DEFAULT_MODERATOR_EMAILS)
+
+
+def is_moderator_uid(uid: str | None) -> bool:
+    """Return True only if uid belongs to a verified, active moderator email."""
+    if not uid:
+        return False
+    mods = get_moderator_emails()
+    with _auth_lock:
+        accounts = _load_accounts()
+        for email, acc in accounts.items():
+            if acc.get("uid") == uid:
+                return (
+                    email.lower() in mods
+                    and bool(acc.get("verified", False))
+                    and acc.get("status", "active") == "active"
+                )
+    return False
+
+
+def check_account_standing(uid: str) -> str | None:
+    """Return an error string if the account is banned or currently suspended, else None."""
+    now = int(time.time())
+    with _auth_lock:
+        accounts = _load_accounts()
+        for acc in accounts.values():
+            if acc.get("uid") != uid:
+                continue
+            status = acc.get("status", "active")
+            if status == "banned":
+                reason = (acc.get("ban_reason") or "").strip()
+                return f"Your account has been banned.{' Reason: ' + reason if reason else ''}"
+            if status == "suspended":
+                until = int(acc.get("suspended_until") or 0)
+                if until > now:
+                    dt_str = datetime.fromtimestamp(until, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+                    reason = (acc.get("ban_reason") or "").strip()
+                    return (
+                        f"Your account is suspended until {dt_str}."
+                        f"{' Reason: ' + reason if reason else ''}"
+                    )
+                # Suspension expired -> auto-reactivate
+                acc["status"] = "active"
+                acc["suspended_until"] = 0
+                acc["ban_reason"] = ""
+                _save_accounts(accounts)
+                return None
+    return None
+
+
+def set_account_status(uid: str, action: str, reason: str = "", suspend_hours: int = 24) -> tuple[bool, str]:
+    """Ban, suspend, or reactivate an account by UID."""
+    uid = (uid or "").strip()
+    reason = (reason or "").strip()[:200]
+    with _auth_lock:
+        accounts = _load_accounts()
+        for email, acc in accounts.items():
+            if acc.get("uid") == uid:
+                if action == "ban":
+                    if email.lower() in get_moderator_emails():
+                        return False, "Cannot ban the moderator account."
+                    acc["status"] = "banned"
+                    acc["suspended_until"] = 0
+                    acc["ban_reason"] = reason
+                    _save_accounts(accounts)
+                    return True, f"Banned {acc.get('username')} ({email})."
+                if action == "suspend":
+                    if email.lower() in get_moderator_emails():
+                        return False, "Cannot suspend the moderator account."
+                    hours = max(1, min(int(suspend_hours or 24), 8760))
+                    acc["status"] = "suspended"
+                    acc["suspended_until"] = int(time.time()) + hours * 3600
+                    acc["ban_reason"] = reason
+                    _save_accounts(accounts)
+                    return True, f"Suspended {acc.get('username')} ({email}) for {hours}h."
+                if action == "activate":
+                    acc["status"] = "active"
+                    acc["suspended_until"] = 0
+                    acc["ban_reason"] = ""
+                    _save_accounts(accounts)
+                    return True, f"Restored {acc.get('username')} ({email}) to active."
+                return False, "Unknown moderation action."
+    return False, "Account not found."
+
+
+def adjust_player_currency(uid: str, gold_delta: int = 0, cash_delta: int = 0) -> tuple[bool, str]:
+    """Add or subtract coins (gold) and FV Cash (cash) for a player and save immediately."""
+    load_saves()
+    save = get_save_session(uid)
+    if save is None:
+        return False, "Player farm save not found."
+
+    player = save["userInfo"]["player"]
+    new_gold = max(0, int(player.get("gold") or 0) + int(gold_delta))
+    new_cash = max(0, int(player.get("cash") or 0) + int(cash_delta))
+    player["gold"] = new_gold
+    player["cash"] = new_cash
+    save_session(uid)
+    name = save["userInfo"].get("attr", {}).get("name", uid)
+    return True, f"Updated {name}: Coins = {new_gold:,}, FV Cash = {new_cash:,}."
+
+
+def list_users_paginated(query: str = "", page: int = 1, per_page: int = 10) -> dict:
+    """Return searchable, paginated user list combining accounts.json and farm saves."""
+    load_saves()
+    q = (query or "").strip().lower()
+    now = int(time.time())
+
+    with _auth_lock:
+        accounts = _load_accounts()
+        rows = []
+        changed = False
+        for email, acc in accounts.items():
+            uid = acc.get("uid", "")
+            status = acc.get("status", "active")
+            until = int(acc.get("suspended_until") or 0)
+            if status == "suspended" and until <= now:
+                acc["status"] = "active"
+                acc["suspended_until"] = 0
+                acc["ban_reason"] = ""
+                status = "active"
+                until = 0
+                changed = True
+
+            save = get_save_session(uid)
+            player = save["userInfo"]["player"] if save else {}
+            xp = int(player.get("xp") or 0)
+            gold = int(player.get("gold") or 0)
+            cash = int(player.get("cash") or 0)
+            farm_name = (
+                save["userInfo"].get("attr", {}).get("name")
+                if save
+                else acc.get("username", "Farmer")
+            )
+            until_str = (
+                datetime.fromtimestamp(until, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+                if status == "suspended" and until > now
+                else ""
+            )
+
+            row = {
+                "uid": uid,
+                "email": email,
+                "farm_name": farm_name,
+                "verified": bool(acc.get("verified", False)),
+                "status": status,
+                "suspended_until_str": until_str,
+                "ban_reason": acc.get("ban_reason") or "",
+                "xp": xp,
+                "level": xp_to_level(xp),
+                "gold": gold,
+                "cash": cash,
+                "is_mod": email.lower() in get_moderator_emails(),
+            }
+            if not q or (
+                q in email.lower()
+                or q in farm_name.lower()
+                or q in uid.lower()
+                or q in status.lower()
+            ):
+                rows.append(row)
+        if changed:
+            _save_accounts(accounts)
+
+    rows.sort(key=lambda r: (0 if r["is_mod"] else 1, r["farm_name"].lower()))
+    total = len(rows)
+    per_page = max(1, min(int(per_page), 50))
+    total_pages = max(1, math.ceil(total / per_page))
+    page = max(1, min(int(page), total_pages))
+    start = (page - 1) * per_page
+    return {
+        "users": rows[start : start + per_page],
+        "total": total,
+        "page": page,
+        "per_page": per_page,
+        "total_pages": total_pages,
+        "query": query,
+    }

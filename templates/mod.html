@@ -1,0 +1,327 @@
+<!DOCTYPE html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8"/>
+        <meta name="viewport" content="width=device-width, initial-scale=1"/>
+        <title>Moderator Panel - FarmVille</title>
+        <link rel="shortcut icon" href="/img/favicon.gif"/>
+        <link rel="icon" type="image/gif" href="/img/favicon.gif"/>
+        <style>
+            * { box-sizing: border-box; }
+            body {
+                margin: 0;
+                background: #e9ebee;
+                color: #333333;
+                font-family: "Lucida Grande", Tahoma, Verdana, Arial, sans-serif;
+                font-size: 12px;
+                line-height: 1.45;
+            }
+            .topbar {
+                background: linear-gradient(to bottom, #4c66a4 0%, #3b5998 100%);
+                border-bottom: 1px solid #1d4088;
+                color: #ffffff;
+                padding: 0 18px;
+            }
+            .topbar-inner {
+                max-width: 1180px;
+                margin: 0 auto;
+                height: 44px;
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+            }
+            .topbar a {
+                color: #ffffff;
+                text-decoration: none;
+                font-weight: bold;
+                margin-left: 14px;
+                font-size: 12px;
+            }
+            .topbar a:hover { text-decoration: underline; }
+            .container {
+                max-width: 1180px;
+                margin: 18px auto 40px;
+                padding: 0 16px;
+            }
+            .box {
+                background: #ffffff;
+                border: 1px solid #bdc7d8;
+                margin-bottom: 14px;
+            }
+            .box-header {
+                background: linear-gradient(to bottom, #f7f7f7 0%, #eceff5 100%);
+                border-bottom: 1px solid #d8dfea;
+                padding: 9px 14px;
+                font-size: 13px;
+                font-weight: bold;
+                color: #3b5998;
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                flex-wrap: wrap;
+                gap: 10px;
+            }
+            .notice {
+                background: #e7f3ff;
+                border: 1px solid #8ab4f8;
+                color: #1c4d8d;
+                padding: 9px 12px;
+                margin-bottom: 12px;
+                font-weight: bold;
+            }
+            .error {
+                background: #fde8e8;
+                border: 1px solid #e05d5d;
+                color: #9b1c1c;
+                padding: 9px 12px;
+                margin-bottom: 12px;
+                font-weight: bold;
+            }
+            .search-form {
+                display: flex;
+                gap: 6px;
+                align-items: center;
+            }
+            input[type="text"], input[type="number"] {
+                border: 1px solid #bdc7d8;
+                padding: 4px 7px;
+                font-size: 12px;
+                font-family: inherit;
+            }
+            .btn {
+                border: 1px solid #29447e;
+                background: #5b74a8;
+                color: #ffffff;
+                font-weight: bold;
+                font-size: 11.5px;
+                padding: 4px 10px;
+                cursor: pointer;
+            }
+            .btn:hover { background: #4a6396; }
+            .btn-green {
+                border-color: #3b6e22;
+                background: #5b9a3d;
+            }
+            .btn-green:hover { background: #4b8330; }
+            .btn-amber {
+                border-color: #9c6500;
+                background: #d9822b;
+            }
+            .btn-amber:hover { background: #be6e1e; }
+            .btn-red {
+                border-color: #8b1e1e;
+                background: #c53030;
+            }
+            .btn-red:hover { background: #a82424; }
+            .btn-gray {
+                border-color: #999999;
+                background: #f2f2f2;
+                color: #333333;
+            }
+            table {
+                width: 100%;
+                border-collapse: collapse;
+            }
+            th, td {
+                border-bottom: 1px solid #e5e5e5;
+                padding: 10px 12px;
+                text-align: left;
+                vertical-align: top;
+            }
+            th {
+                background: #f7f8fa;
+                color: #444444;
+                font-size: 11.5px;
+            }
+            .status-badge {
+                display: inline-block;
+                padding: 2px 7px;
+                font-size: 10.5px;
+                font-weight: bold;
+                border-radius: 3px;
+                text-transform: uppercase;
+            }
+            .status-active { background: #dcfce7; color: #166534; border: 1px solid #86efac; }
+            .status-suspended { background: #fef3c7; color: #92400e; border: 1px solid #fcd34d; }
+            .status-banned { background: #fee2e2; color: #991b1b; border: 1px solid #fca5a5; }
+            .inline-form {
+                display: flex;
+                flex-wrap: wrap;
+                gap: 5px;
+                align-items: center;
+                margin-bottom: 6px;
+            }
+            .pagination {
+                padding: 12px 14px;
+                display: flex;
+                justify-content: space-between;
+                align-items: center;
+                background: #f7f8fa;
+                flex-wrap: wrap;
+                gap: 10px;
+            }
+            .page-links a, .page-links span {
+                display: inline-block;
+                padding: 3px 9px;
+                margin-left: 4px;
+                border: 1px solid #bdc7d8;
+                background: #ffffff;
+                color: #3b5998;
+                text-decoration: none;
+                font-weight: bold;
+            }
+            .page-links span.current {
+                background: #3b5998;
+                color: #ffffff;
+                border-color: #29447e;
+            }
+            .muted { color: #666666; font-size: 11px; }
+        </style>
+    </head>
+    <body>
+        <div class="topbar">
+            <div class="topbar-inner">
+                <div><strong>fbclassic Moderator Panel</strong> <span style="font-size: 11px; color: #d8dfea;">&bull; {{ version }}</span></div>
+                <div>
+                    <a href="/play.html">Back to Game</a>
+                    <a href="/logout">Log Out</a>
+                </div>
+            </div>
+        </div>
+
+        <div class="container">
+            {% if notice %}
+            <div class="notice">{{ notice }}</div>
+            {% endif %}
+            {% if error %}
+            <div class="error">{{ error }}</div>
+            {% endif %}
+
+            <div class="box">
+                <div class="box-header">
+                    <span>Registered Players ({{ total }} found)</span>
+                    <form method="get" action="/mod" class="search-form">
+                        <input type="text" name="q" value="{{ query }}" placeholder="Search email, farm name, UID, or status..." style="width: 260px;"/>
+                        <button type="submit" class="btn">Search</button>
+                        {% if query %}
+                        <a href="/mod" class="btn btn-gray" style="text-decoration: none;">Clear</a>
+                        {% endif %}
+                    </form>
+                </div>
+
+                <div style="overflow-x: auto;">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>Player / Farm</th>
+                                <th>Status</th>
+                                <th>Stats &amp; Currency</th>
+                                <th>Add Coins / FV Cash</th>
+                                <th>Moderation (Suspend / Ban)</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% if not users %}
+                            <tr>
+                                <td colspan="5" style="text-align: center; padding: 24px; color: #666;">
+                                    No matching players found.
+                                </td>
+                            </tr>
+                            {% endif %}
+                            {% for u in users %}
+                            <tr>
+                                <td>
+                                    <strong>{{ u.farm_name }}</strong>
+                                    {% if u.is_mod %}<span class="status-badge" style="background:#e0e7ff; color:#1e40af; border:1px solid #93c5fd;">MOD</span>{% endif %}
+                                    <br>
+                                    <span>{{ u.email }}</span><br>
+                                    <span class="muted">UID: {{ u.uid }}</span><br>
+                                    <span class="muted">Verified: {{ "Yes" if u.verified else "No" }}</span>
+                                </td>
+                                <td>
+                                    <span class="status-badge status-{{ u.status }}">{{ u.status }}</span>
+                                    {% if u.suspended_until_str %}
+                                    <div class="muted" style="margin-top: 4px;">Until: {{ u.suspended_until_str }}</div>
+                                    {% endif %}
+                                    {% if u.ban_reason %}
+                                    <div class="muted" style="margin-top: 4px;">Reason: {{ u.ban_reason }}</div>
+                                    {% endif %}
+                                </td>
+                                <td>
+                                    <div><strong>Level {{ u.level }}</strong> ({{ u.xp }} xp)</div>
+                                    <div>Coins: <strong>{{ "{:,}".format(u.gold) }}</strong></div>
+                                    <div>FV Cash: <strong>{{ "{:,}".format(u.cash) }}</strong></div>
+                                </td>
+                                <td>
+                                    <form method="post" action="/mod/action" class="inline-form">
+                                        <input type="hidden" name="uid" value="{{ u.uid }}"/>
+                                        <input type="hidden" name="action" value="currency"/>
+                                        <input type="hidden" name="q" value="{{ query }}"/>
+                                        <input type="hidden" name="page" value="{{ page }}"/>
+                                        <input type="number" name="gold_delta" placeholder="+Coins" style="width: 80px;" value="0"/>
+                                        <input type="number" name="cash_delta" placeholder="+FV Cash" style="width: 80px;" value="0"/>
+                                        <button type="submit" class="btn btn-green">Apply</button>
+                                    </form>
+                                    <span class="muted">Use negative numbers to deduct.</span>
+                                </td>
+                                <td>
+                                    {% if not u.is_mod %}
+                                    <form method="post" action="/mod/action" class="inline-form">
+                                        <input type="hidden" name="uid" value="{{ u.uid }}"/>
+                                        <input type="hidden" name="action" value="suspend"/>
+                                        <input type="hidden" name="q" value="{{ query }}"/>
+                                        <input type="hidden" name="page" value="{{ page }}"/>
+                                        <input type="number" name="hours" min="1" max="8760" value="24" style="width: 58px;" title="Hours"/>
+                                        <span class="muted">hrs</span>
+                                        <input type="text" name="reason" placeholder="Reason (optional)" style="width: 120px;"/>
+                                        <button type="submit" class="btn btn-amber">Suspend</button>
+                                    </form>
+                                    <form method="post" action="/mod/action" class="inline-form">
+                                        <input type="hidden" name="uid" value="{{ u.uid }}"/>
+                                        <input type="hidden" name="action" value="ban"/>
+                                        <input type="hidden" name="q" value="{{ query }}"/>
+                                        <input type="hidden" name="page" value="{{ page }}"/>
+                                        <input type="text" name="reason" placeholder="Ban reason (optional)" style="width: 145px;"/>
+                                        <button type="submit" class="btn btn-red">Ban</button>
+                                    </form>
+                                    {% if u.status != "active" %}
+                                    <form method="post" action="/mod/action" class="inline-form">
+                                        <input type="hidden" name="uid" value="{{ u.uid }}"/>
+                                        <input type="hidden" name="action" value="activate"/>
+                                        <input type="hidden" name="q" value="{{ query }}"/>
+                                        <input type="hidden" name="page" value="{{ page }}"/>
+                                        <button type="submit" class="btn btn-gray">Unban / Restore</button>
+                                    </form>
+                                    {% endif %}
+                                    {% else %}
+                                    <span class="muted">Protected moderator account</span>
+                                    {% endif %}
+                                </td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+
+                <div class="pagination">
+                    <span class="muted">Page {{ page }} of {{ total_pages }} ({{ total }} total users)</span>
+                    <div class="page-links">
+                        {% if page > 1 %}
+                        <a href="/mod?q={{ query | urlencode }}&page={{ page - 1 }}">&laquo; Prev</a>
+                        {% endif %}
+                        {% for p in range(1, total_pages + 1) %}
+                            {% if p == page %}
+                            <span class="current">{{ p }}</span>
+                            {% elif p == 1 or p == total_pages or (p >= page - 2 and p <= page + 2) %}
+                            <a href="/mod?q={{ query | urlencode }}&page={{ p }}">{{ p }}</a>
+                            {% endif %}
+                        {% endfor %}
+                        {% if page < total_pages %}
+                        <a href="/mod?q={{ query | urlencode }}&page={{ page + 1 }}">Next &raquo;</a>
+                        {% endif %}
+                    </div>
+                </div>
+            </div>
+        </div>
+    </body>
+</html>
