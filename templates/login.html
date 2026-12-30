@@ -131,22 +131,6 @@
             <p class="notice">{{ notice }}</p>
             {% endif %}
 
-            <!-- Single-Click Play -->
-            <form method="post" action="/quickplay" class="auto-ruffle-form">
-                <input type="hidden" name="RUFFLE" value="0" class="ruffle-flag"/>
-                <button type="submit" class="play-btn">Play FarmVille Now</button>
-            </form>
-
-            {% if launcher_available %}
-            <a href="/download/ZyngaGamesLauncher.exe" style="display: block; text-decoration: none; margin-top: 8px;">
-                <button type="button" class="btn-secondary" style="color: #1877f2; border-color: #b6d4fe; background: #f0f7ff;">
-                    ⬇ Download Zynga Games Desktop App (.exe)
-                </button>
-            </a>
-            {% endif %}
-
-            <div class="divider"><span>or sign in / create account</span></div>
-
             <div class="tabs">
                 <button type="button" id="tab-login" class="tab active" onclick="showTab('login')">Sign In</button>
                 <button type="button" id="tab-register" class="tab" onclick="showTab('register')">Create Account</button>

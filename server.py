@@ -94,13 +94,23 @@ print (" [+] Configuring server routes...")
 
 # Templates
 
+def _launcher_path() -> str:
+    return os.path.join(DOWNLOADS_DIR, "ZyngaGamesLauncher.exe")
+
 def _launcher_available() -> bool:
-    return os.path.exists(os.path.join(DOWNLOADS_DIR, "ZyngaGamesLauncher.exe"))
+    return os.path.exists(_launcher_path())
+
+def _launcher_size_mb() -> str:
+    if not _launcher_available():
+        return "0"
+    return f"{os.path.getsize(_launcher_path()) / (1024 * 1024):.1f}"
+
+def _is_desktop_launcher() -> bool:
+    return "ZyngaGamesLauncher" in request.headers.get("User-Agent", "")
 
 @app.context_processor
 def inject_launcher_status():
-    in_launcher = "ZyngaGamesLauncher" in request.headers.get("User-Agent", "")
-    return {"launcher_available": _launcher_available() and not in_launcher}
+    return {"launcher_available": _launcher_available() and not _is_desktop_launcher()}
 
 @app.route("/download/ZyngaGamesLauncher.exe", methods=['GET'])
 def download_launcher():
@@ -117,9 +127,15 @@ def download_launcher():
 def login():
     google_enabled = auth.is_google_oauth_enabled()
     if request.method == 'GET':
+        if not _is_desktop_launcher():
+            return render_template(
+                "landing.html",
+                version=version_name,
+                launcher_available=_launcher_available(),
+                launcher_size_mb=_launcher_size_mb(),
+            )
         if request.args.get('switch') != '1' and session.get('UID') in all_saves_uids():
-            in_launcher = "ZyngaGamesLauncher" in request.headers.get("User-Agent", "")
-            return _play_redirect(use_ruffle=False if in_launcher else (session.get('USE_RUFFLE') == True))
+            return _play_redirect(use_ruffle=False)
         return render_template("login.html", version=version_name, google_enabled=google_enabled)
 
     session.pop('UID', default=None)
