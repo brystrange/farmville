@@ -2805,7 +2805,25 @@
                 <!-- SESSION HEADER -->
                 <div id="header" style="width: 850px; margin-top: 50px;">
                     <div id="session" style="float: right; font-size: 14px;">
-                        <p style="display:inline">Welcome <b>{{save_info.name}}</b>! {{save_info.xp}} xp (<a href="/logout">Log Out</a>{% if is_moderator %} | <a href="/mod">Mod Panel</a>{% endif %})</p>
+                        <p style="display:inline">Welcome <b>{{save_info.name}}</b>! <span id="header-xp">{{save_info.xp}}</span> xp (<a href="/logout">Log Out</a>{% if is_moderator %} | <a href="/mod">Mod Panel</a>{% endif %})</p>
+                        <script>
+                            setInterval(function () {
+                                var xhr = new XMLHttpRequest();
+                                xhr.open("GET", "/api/my-xp?_=" + Date.now(), true);
+                                xhr.onload = function () {
+                                    if (xhr.status === 200) {
+                                        try {
+                                            var d = JSON.parse(xhr.responseText);
+                                            if (d && d.ok && typeof d.xp !== "undefined") {
+                                                var el = document.getElementById("header-xp");
+                                                if (el) el.textContent = d.xp;
+                                            }
+                                        } catch (e) {}
+                                    }
+                                };
+                                xhr.send();
+                            }, 5000);
+                        </script>
                     </div>
                 </div>
                 <br>

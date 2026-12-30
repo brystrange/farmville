@@ -484,6 +484,13 @@ def play_ruffle():
 def health():
     return jsonify({"status": "ok", "version": version_name})
 
+@app.route("/api/my-xp", methods=['GET'])
+def api_my_xp():
+    uid = session.get("UID")
+    if not uid or uid not in all_saves_uids():
+        return jsonify({"ok": False}), 401
+    return jsonify({"ok": True, "xp": save_info(uid)["xp"]})
+
 # Desktop Launcher JSON API & Handoff
 
 @app.route("/api/login", methods=['POST'])
@@ -887,7 +894,17 @@ _READONLY_GATEWAY_CALLS = frozenset({
     "AutomatedMessagesService.scheduleChecks",
     "FarmQuestService.askForQuestItem",
     "FarmQuestService.recordQuestItemRequest",
+    "GrowableContestService.updateAllInviteStates",
 })
+
+def _is_world_unlock_call(function_name: str) -> bool:
+    parts = (function_name or "").split(".", 1)
+    return (
+        len(parts) == 2
+        and parts[0].endswith("Service")
+        and parts[1].startswith("unlock")
+        and parts[1].endswith("World")
+    )
 
 @app.route("/flashservices/gateway.php", methods=['POST'])
 def flashservices_gateway():
@@ -916,7 +933,7 @@ def _flashservices_gateway_impl():
         if len(params_preview) > 160:
             params_preview = params_preview[:160] + "...]"
         print(f"[+] {reqq.functionName}: {params_preview}")
-        if reqq.functionName not in _READONLY_GATEWAY_CALLS:
+        if reqq.functionName not in _READONLY_GATEWAY_CALLS and not _is_world_unlock_call(reqq.functionName):
             needs_save = True
         UID = resp_msg.bodies[0][1].body[0]["uid"]
         if 'UID' not in session or session['UID'] != UID:
@@ -1286,6 +1303,19 @@ def _flashservices_gateway_impl():
             method = reqq.functionName.split('.')[1]
             feature_name = reqq['params'][0]
             commands.feature_end_call(UID, method, feature_name)
+            resps.append(response)
+
+        # client ref.: src/Transactions/TExpansionWorldAccess.as (onComplete)
+        # Fired on login once the player reaches expansion-unlock levels with fv_unlock_worlds=1.
+        # TExpansionWorldAccess.onComplete checks `if (result)` and casts `result as Array`; returning
+        # None (`null` in AS3) triggers `ErrorManager.addError("Invalid result from service method")`,
+        # which puts the Flash client out-of-sync and halts TransactionManager from sending any future saves!
+        elif _is_world_unlock_call(reqq.functionName):
+            response["data"] = []
+            resps.append(response)
+
+        elif reqq.functionName == "GrowableContestService.updateAllInviteStates":
+            response["data"] = []
             resps.append(response)
 
         else:
