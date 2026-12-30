@@ -1,0 +1,1259 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use std::collections::HashSet;
+use std::env;
+use std::fs::{self, File};
+use std::io::{self, Cursor};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use eframe::egui::{
+    self, Color32, CornerRadius, FontId, RichText, Sense, Stroke, TextureHandle, Vec2,
+};
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use serde::{Deserialize, Serialize};
+use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, RECT};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GetClassNameW, GetClientRect, GetWindowLongPtrW, GetWindowThreadProcessId,
+    IsWindow, IsWindowVisible, MoveWindow, PostMessageW, SetForegroundWindow, SetParent,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_STYLE, SWP_FRAMECHANGED, SWP_NOZORDER,
+    SWP_SHOWWINDOW, SW_RESTORE, SW_SHOW, WM_CLOSE, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN,
+    WS_CLIPSIBLINGS, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_SYSMENU,
+    WS_THICKFRAME, WS_VISIBLE,
+};
+
+const EMBEDDED_GAMES_JSON: &str = include_str!("../games.json");
+const EMBEDDED_FV_LOGO: &[u8] = include_bytes!("../assets/farmville_logo.jpg");
+const EMBEDDED_ICON: &[u8] = include_bytes!("../assets/icon.ico");
+const EMBEDDED_RUNTIME_ZIP: &[u8] = include_bytes!("../assets/runtime_bundle.zip");
+const LAUNCHER_USER_AGENT: &str = "ZyngaGamesLauncher/1.0 (Basilisk)";
+const TOP_BAR_HEIGHT_LOGICAL: f32 = 48.0;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Catalog {
+    app_title: String,
+    games: Vec<GameEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct GameEntry {
+    id: String,
+    name: String,
+    tagline: String,
+    genre: String,
+    year: String,
+    url: String,
+    #[serde(default)]
+    local_url: String,
+    #[serde(default = "default_accent")]
+    accent_rgb: [u8; 3],
+    #[serde(default)]
+    featured: bool,
+    #[serde(default)]
+    enabled: bool,
+}
+
+fn default_accent() -> [u8; 3] {
+    [66, 183, 42]
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ServerState {
+    Checking,
+    OnlineRemote,
+    OnlineLocal,
+    Offline,
+}
+
+#[derive(Debug, Clone)]
+enum RuntimeState {
+    Extracting(f32),
+    Ready(PathBuf),
+    Failed(String),
+}
+
+struct RunningGame {
+    game: GameEntry,
+    active_url: String,
+    child: Option<Child>,
+    spawned_pid: u32,
+    pre_existing_windows: HashSet<HWND>,
+    basilisk_hwnd: Option<HWND>,
+    docked: bool,
+    last_rect: (i32, i32, i32, i32),
+    launched_at: Instant,
+}
+
+struct ZyngaLauncherApp {
+    base_dir: PathBuf,
+    catalog: Catalog,
+    fv_logo_tex: Option<TextureHandle>,
+    server_state: Arc<Mutex<ServerState>>,
+    runtime_state: Arc<Mutex<RuntimeState>>,
+    pending_launch: Option<GameEntry>,
+    status_msg: Option<(String, bool)>,
+    running: Option<RunningGame>,
+    rust_hwnd: Option<HWND>,
+    search_filter: String,
+}
+
+impl ZyngaLauncherApp {
+    fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        configure_visuals(&cc.egui_ctx);
+
+        let base_dir = env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+            .unwrap_or_else(|| env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+
+        let catalog = load_catalog(&base_dir);
+        let fv_logo_tex = load_logo_texture(&cc.egui_ctx);
+
+        let server_state = Arc::new(Mutex::new(ServerState::Checking));
+        if let Some(fv) = catalog.games.iter().find(|g| g.id == "farmville") {
+            spawn_health_check(
+                fv.url.clone(),
+                fv.local_url.clone(),
+                Arc::clone(&server_state),
+                cc.egui_ctx.clone(),
+            );
+        }
+
+        // Check if runtime is already extracted next to exe or in %LOCALAPPDATA%\ZyngaGamesHub\runtime_v1
+        let local_rt = base_dir.join("runtime");
+        let appdata_rt = appdata_runtime_dir();
+
+        let runtime_state = if local_rt.join("basilisk").join("basilisk.exe").exists() {
+            Arc::new(Mutex::new(RuntimeState::Ready(local_rt)))
+        } else if appdata_rt.join("basilisk").join("basilisk.exe").exists() {
+            Arc::new(Mutex::new(RuntimeState::Ready(appdata_rt)))
+        } else {
+            let st = Arc::new(Mutex::new(RuntimeState::Extracting(0.0)));
+            spawn_runtime_extraction(appdata_rt, Arc::clone(&st), cc.egui_ctx.clone());
+            st
+        };
+
+        Self {
+            base_dir,
+            catalog,
+            fv_logo_tex,
+            server_state,
+            runtime_state,
+            pending_launch: None,
+            status_msg: None,
+            running: None,
+            rust_hwnd: None,
+            search_filter: String::new(),
+        }
+    }
+
+    fn ready_runtime_dir(&self) -> Option<PathBuf> {
+        match &*self.runtime_state.lock().unwrap() {
+            RuntimeState::Ready(dir) => Some(dir.clone()),
+            _ => None,
+        }
+    }
+
+    fn prepare_basilisk_profile(&self, runtime_dir: &Path) -> Result<(PathBuf, PathBuf), String> {
+        let profile_dir = runtime_dir.join("profile");
+        let chrome_dir = profile_dir.join("chrome");
+        let plugins_dir = runtime_dir.join("basilisk").join("browser").join("plugins");
+
+        fs::create_dir_all(&chrome_dir)
+            .map_err(|e| format!("Failed to create Basilisk profile directory: {e}"))?;
+
+        let user_js = format!(
+            r#"// Auto-generated by Zynga Classic Games Hub
+user_pref("plugin.state.flash", 2);
+user_pref("plugins.notifyMissingFlash", false);
+user_pref("dom.ipc.plugins.flash.disable-protected-mode", true);
+user_pref("dom.ipc.plugins.asyncdrawing.enabled", false);
+user_pref("general.useragent.override", "{ua}");
+user_pref("toolkit.legacyUserProfileCustomizations.stylesheets", true);
+user_pref("browser.shell.checkDefaultBrowser", false);
+user_pref("browser.startup.homepage_override.mstone", "ignore");
+user_pref("startup.homepage_welcome_url", "");
+user_pref("startup.homepage_welcome_url.additional", "");
+user_pref("browser.tabs.warnOnClose", false);
+user_pref("browser.tabs.warnOnCloseOtherTabs", false);
+user_pref("browser.sessionstore.resume_from_crash", false);
+user_pref("app.update.enabled", false);
+user_pref("app.update.auto", false);
+user_pref("extensions.update.enabled", false);
+user_pref("datareporting.policy.dataSubmissionEnabled", false);
+user_pref("datareporting.healthreport.uploadEnabled", false);
+user_pref("toolkit.telemetry.enabled", false);
+"#,
+            ua = LAUNCHER_USER_AGENT
+        );
+
+        fs::write(profile_dir.join("user.js"), user_js)
+            .map_err(|e| format!("Failed to write Basilisk user.js: {e}"))?;
+
+        let user_chrome_css = r#"@namespace url("http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul");
+#TabsToolbar, #nav-bar, #PersonalToolbar, #toolbar-menubar, #addon-bar, #status-bar {
+    visibility: collapse !important;
+}
+"#;
+        fs::write(chrome_dir.join("userChrome.css"), user_chrome_css)
+            .map_err(|e| format!("Failed to write Basilisk userChrome.css: {e}"))?;
+
+        Ok((profile_dir, plugins_dir))
+    }
+
+    fn choose_launch_url(&self, game: &GameEntry) -> String {
+        let state = *self.server_state.lock().unwrap();
+        if state == ServerState::OnlineLocal && !game.local_url.trim().is_empty() {
+            return game.local_url.trim().to_string();
+        }
+        if !game.url.trim().is_empty() {
+            game.url.trim().to_string()
+        } else {
+            game.local_url.trim().to_string()
+        }
+    }
+
+    fn launch_game(&mut self, game: GameEntry) {
+        let Some(runtime_dir) = self.ready_runtime_dir() else {
+            // Queue launch as soon as first-time extraction finishes!
+            self.status_msg = Some((
+                format!(
+                    "Finishing one-time Basilisk & Flash setup — {} will open automatically...",
+                    game.name
+                ),
+                false,
+            ));
+            self.pending_launch = Some(game);
+            return;
+        };
+
+        self.stop_running_game();
+
+        let target_url = self.choose_launch_url(&game);
+        if target_url.is_empty() {
+            self.status_msg = Some((
+                format!(
+                    "{} server is not configured yet. Add its server URL in games.json to enable it.",
+                    game.name
+                ),
+                true,
+            ));
+            return;
+        }
+
+        let basilisk_exe = runtime_dir.join("basilisk").join("basilisk.exe");
+        if !basilisk_exe.exists() {
+            self.status_msg = Some((
+                format!("Basilisk executable not found at {}", basilisk_exe.display()),
+                true,
+            ));
+            return;
+        }
+
+        let (profile_dir, plugins_dir) = match self.prepare_basilisk_profile(&runtime_dir) {
+            Ok(paths) => paths,
+            Err(err) => {
+                self.status_msg = Some((err, true));
+                return;
+            }
+        };
+
+        let pre_existing_windows = enumerate_mozilla_windows()
+            .into_iter()
+            .map(|(h, _)| h)
+            .collect();
+
+        let mut cmd = Command::new(&basilisk_exe);
+        cmd.arg("-profile")
+            .arg(&profile_dir)
+            .arg("-no-remote")
+            .arg("-new-instance")
+            .arg(&target_url);
+
+        if plugins_dir.exists() {
+            cmd.env("MOZ_PLUGIN_PATH", &plugins_dir);
+        }
+
+        match cmd.spawn() {
+            Ok(child) => {
+                let spawned_pid = child.id();
+                self.status_msg = None;
+                self.running = Some(RunningGame {
+                    game,
+                    active_url: target_url,
+                    child: Some(child),
+                    spawned_pid,
+                    pre_existing_windows,
+                    basilisk_hwnd: None,
+                    docked: true,
+                    last_rect: (0, 0, 0, 0),
+                    launched_at: Instant::now(),
+                });
+            }
+            Err(e) => {
+                self.status_msg = Some((format!("Failed to launch Basilisk: {e}"), true));
+            }
+        }
+    }
+
+    fn stop_running_game(&mut self) {
+        if let Some(mut run) = self.running.take() {
+            if let Some(hwnd) = run.basilisk_hwnd {
+                unsafe {
+                    if run.docked {
+                        SetParent(hwnd, 0);
+                    }
+                    if IsWindow(hwnd) != 0 {
+                        PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                    }
+                }
+            }
+            if let Some(mut child) = run.child.take() {
+                thread::sleep(Duration::from_millis(120));
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+    }
+
+    fn sync_embedded_window(&mut self, pixels_per_point: f32) {
+        let Some(rust_hwnd) = self.rust_hwnd else {
+            return;
+        };
+        let Some(run) = self.running.as_mut() else {
+            return;
+        };
+
+        if let Some(hwnd) = run.basilisk_hwnd {
+            if unsafe { IsWindow(hwnd) } == 0 {
+                self.stop_running_game();
+                return;
+            }
+        } else if let Some(child) = run.child.as_mut() {
+            if let Ok(Some(_)) = child.try_wait() {
+                let candidate =
+                    find_target_mozilla_window(run.spawned_pid, &run.pre_existing_windows);
+                if candidate.is_none() && run.launched_at.elapsed() > Duration::from_secs(2) {
+                    self.stop_running_game();
+                    return;
+                }
+            }
+        }
+
+        if run.basilisk_hwnd.is_none() {
+            if let Some(found_hwnd) =
+                find_target_mozilla_window(run.spawned_pid, &run.pre_existing_windows)
+            {
+                run.basilisk_hwnd = Some(found_hwnd);
+                if run.docked {
+                    dock_hwnd_into_parent(found_hwnd, rust_hwnd);
+                    run.last_rect = (0, 0, 0, 0);
+                }
+            }
+        }
+
+        if run.docked {
+            if let Some(b_hwnd) = run.basilisk_hwnd {
+                let mut rc = RECT {
+                    left: 0,
+                    top: 0,
+                    right: 0,
+                    bottom: 0,
+                };
+                if unsafe { GetClientRect(rust_hwnd, &mut rc) } != 0 {
+                    let top_px = (TOP_BAR_HEIGHT_LOGICAL * pixels_per_point).round() as i32;
+                    let w = (rc.right - rc.left).max(100);
+                    let h = (rc.bottom - rc.top - top_px).max(100);
+                    let target = (0, top_px, w, h);
+                    if run.last_rect != target {
+                        unsafe {
+                            MoveWindow(b_hwnd, 0, top_px, w, h, 1);
+                        }
+                        run.last_rect = target;
+                    }
+                }
+            }
+        }
+    }
+
+    fn toggle_dock(&mut self) {
+        let Some(rust_hwnd) = self.rust_hwnd else {
+            return;
+        };
+        let Some(run) = self.running.as_mut() else {
+            return;
+        };
+        let Some(b_hwnd) = run.basilisk_hwnd else {
+            return;
+        };
+
+        run.docked = !run.docked;
+        run.last_rect = (0, 0, 0, 0);
+        if run.docked {
+            dock_hwnd_into_parent(b_hwnd, rust_hwnd);
+        } else {
+            undock_hwnd(b_hwnd);
+        }
+    }
+}
+
+impl Drop for ZyngaLauncherApp {
+    fn drop(&mut self) {
+        self.stop_running_game();
+    }
+}
+
+impl eframe::App for ZyngaLauncherApp {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        if self.rust_hwnd.is_none() {
+            if let Ok(wh) = frame.window_handle() {
+                if let RawWindowHandle::Win32(h) = wh.as_raw() {
+                    let hwnd = h.hwnd.get();
+                    unsafe {
+                        let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+                        SetWindowLongPtrW(hwnd, GWL_STYLE, style | (WS_CLIPCHILDREN as isize));
+                    }
+                    self.rust_hwnd = Some(hwnd);
+                }
+            }
+        }
+
+        if self.pending_launch.is_some() && self.ready_runtime_dir().is_some() {
+            if let Some(g) = self.pending_launch.take() {
+                self.launch_game(g);
+            }
+        }
+
+        if self.running.is_some() {
+            self.sync_embedded_window(ctx.pixels_per_point());
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
+
+        if self.running.is_some() {
+            self.render_ingame_view(ctx);
+        } else {
+            self.render_menu_view(ctx);
+        }
+    }
+}
+
+impl ZyngaLauncherApp {
+    fn render_ingame_view(&mut self, ctx: &egui::Context) {
+        let mut go_back = false;
+        let mut restart_game: Option<GameEntry> = None;
+        let mut toggle_dock = false;
+
+        let (game_name, is_docked, has_hwnd, active_url, game_clone) = {
+            let run = self.running.as_ref().unwrap();
+            (
+                run.game.name.clone(),
+                run.docked,
+                run.basilisk_hwnd.is_some(),
+                run.active_url.clone(),
+                run.game.clone(),
+            )
+        };
+
+        egui::TopBottomPanel::top("ingame_top_bar")
+            .exact_height(TOP_BAR_HEIGHT_LOGICAL)
+            .frame(
+                egui::Frame::NONE
+                    .fill(Color32::from_rgb(20, 25, 35))
+                    .inner_margin(egui::Margin::symmetric(14, 8))
+                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(45, 55, 72))),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal_centered(|ui| {
+                    let back_btn = egui::Button::new(
+                        RichText::new("  <- Back to Games Menu  ")
+                            .size(13.5)
+                            .strong()
+                            .color(Color32::WHITE),
+                    )
+                    .fill(Color32::from_rgb(55, 65, 85))
+                    .corner_radius(CornerRadius::same(6));
+
+                    if ui.add(back_btn).clicked() {
+                        go_back = true;
+                    }
+
+                    ui.add_space(12.0);
+                    ui.colored_label(Color32::from_rgb(66, 214, 92), "●");
+                    ui.label(
+                        RichText::new(format!("Playing: {game_name}"))
+                            .size(14.5)
+                            .strong()
+                            .color(Color32::WHITE),
+                    );
+                    ui.label(
+                        RichText::new(" (Basilisk + Adobe Flash NPAPI)")
+                            .size(12.0)
+                            .color(Color32::from_rgb(148, 163, 184)),
+                    );
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if has_hwnd {
+                            let dock_label = if is_docked {
+                                "  Pop Out Window  "
+                            } else {
+                                "  Dock Inside App  "
+                            };
+                            let dock_btn = egui::Button::new(
+                                RichText::new(dock_label).size(12.5).color(Color32::WHITE),
+                            )
+                            .fill(Color32::from_rgb(38, 99, 235))
+                            .corner_radius(CornerRadius::same(6));
+                            if ui.add(dock_btn).clicked() {
+                                toggle_dock = true;
+                            }
+                        }
+
+                        ui.add_space(6.0);
+                        let reload_btn = egui::Button::new(
+                            RichText::new("  Reload Game  ")
+                                .size(12.5)
+                                .color(Color32::WHITE),
+                        )
+                        .fill(Color32::from_rgb(45, 55, 72))
+                        .corner_radius(CornerRadius::same(6));
+                        if ui.add(reload_btn).clicked() {
+                            restart_game = Some(game_clone);
+                        }
+                    });
+                });
+            });
+
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE.fill(Color32::from_rgb(13, 17, 23)))
+            .show(ctx, |ui| {
+                if !has_hwnd {
+                    ui.centered_and_justified(|ui| {
+                        ui.vertical_centered(|ui| {
+                            ui.add_space(ui.available_height() * 0.38);
+                            ui.spinner();
+                            ui.add_space(12.0);
+                            ui.label(
+                                RichText::new(format!("Starting {game_name} in Basilisk..."))
+                                    .size(18.0)
+                                    .strong()
+                                    .color(Color32::WHITE),
+                            );
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new(format!("Connecting to {active_url}"))
+                                    .size(12.5)
+                                    .color(Color32::from_rgb(148, 163, 184)),
+                            );
+                        });
+                    });
+                } else if !is_docked {
+                    ui.centered_and_justified(|ui| {
+                        ui.vertical_centered(|ui| {
+                            ui.add_space(ui.available_height() * 0.36);
+                            ui.label(
+                                RichText::new(format!(
+                                    "{game_name} is running in a separate Basilisk window."
+                                ))
+                                .size(16.0)
+                                .strong()
+                                .color(Color32::WHITE),
+                            );
+                            ui.add_space(10.0);
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new("  Dock Back Inside Launcher  ")
+                                            .size(14.0)
+                                            .strong()
+                                            .color(Color32::WHITE),
+                                    )
+                                    .fill(Color32::from_rgb(38, 99, 235))
+                                    .corner_radius(CornerRadius::same(6)),
+                                )
+                                .clicked()
+                            {
+                                toggle_dock = true;
+                            }
+                        });
+                    });
+                }
+            });
+
+        if toggle_dock {
+            self.toggle_dock();
+        }
+        if go_back {
+            self.stop_running_game();
+        }
+        if let Some(g) = restart_game {
+            self.launch_game(g);
+        }
+    }
+
+    fn render_menu_view(&mut self, ctx: &egui::Context) {
+        let mut to_launch: Option<GameEntry> = None;
+
+        egui::TopBottomPanel::top("menu_header")
+            .exact_height(64.0)
+            .frame(
+                egui::Frame::NONE
+                    .fill(Color32::from_rgb(18, 23, 33))
+                    .inner_margin(egui::Margin::symmetric(24, 12))
+                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(38, 46, 62))),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal_centered(|ui| {
+                    egui::Frame::NONE
+                        .fill(Color32::from_rgb(220, 38, 38))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(egui::Margin::symmetric(10, 6))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new("ZYNGA")
+                                    .size(15.0)
+                                    .strong()
+                                    .color(Color32::WHITE),
+                            );
+                        });
+
+                    ui.add_space(10.0);
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new(&self.catalog.app_title)
+                                .size(18.0)
+                                .strong()
+                                .color(Color32::WHITE),
+                        );
+                        ui.label(
+                            RichText::new(
+                                "Select a classic game to launch instantly with built-in Basilisk & Flash",
+                            )
+                            .size(11.5)
+                            .color(Color32::from_rgb(148, 163, 184)),
+                        );
+                    });
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let state = *self.server_state.lock().unwrap();
+                        let (dot_color, status_text) = match state {
+                            ServerState::Checking => (
+                                Color32::from_rgb(250, 204, 21),
+                                "Checking FarmVille Server...",
+                            ),
+                            ServerState::OnlineRemote => {
+                                (Color32::from_rgb(52, 211, 153), "FarmVille Online")
+                            }
+                            ServerState::OnlineLocal => {
+                                (Color32::from_rgb(52, 211, 153), "FarmVille Local Server")
+                            }
+                            ServerState::Offline => {
+                                (Color32::from_rgb(248, 113, 113), "Server Unreachable")
+                            }
+                        };
+
+                        egui::Frame::NONE
+                            .fill(Color32::from_rgb(28, 35, 50))
+                            .corner_radius(CornerRadius::same(14))
+                            .inner_margin(egui::Margin::symmetric(12, 6))
+                            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(48, 58, 78)))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.colored_label(dot_color, "●");
+                                    ui.label(
+                                        RichText::new(status_text)
+                                            .size(12.0)
+                                            .strong()
+                                            .color(Color32::from_rgb(226, 232, 240)),
+                                    );
+                                });
+                            });
+
+                        ui.add_space(12.0);
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.search_filter)
+                                .hint_text("Search Zynga games...")
+                                .desired_width(190.0),
+                        );
+                    });
+                });
+            });
+
+        egui::TopBottomPanel::bottom("menu_footer")
+            .exact_height(34.0)
+            .frame(
+                egui::Frame::NONE
+                    .fill(Color32::from_rgb(15, 19, 28))
+                    .inner_margin(egui::Margin::symmetric(24, 6))
+                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(32, 39, 54))),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal_centered(|ui| {
+                    let rt_guard = self.runtime_state.lock().unwrap().clone();
+                    match rt_guard {
+                        RuntimeState::Ready(_) => {
+                            ui.label(
+                                RichText::new("Runtime Ready: Built-in Basilisk 64-bit + Adobe Flash Player 32.0.0.371 (NPAPI)")
+                                    .size(11.5)
+                                    .color(Color32::from_rgb(148, 163, 184)),
+                            );
+                        }
+                        RuntimeState::Extracting(pct) => {
+                            ui.spinner();
+                            ui.add_space(6.0);
+                            ui.label(
+                                RichText::new(format!(
+                                    "First-time setup: Unpacking built-in Basilisk & Flash Player ({:.0}%)...",
+                                    pct * 100.0
+                                ))
+                                .size(11.5)
+                                .color(Color32::from_rgb(250, 204, 21)),
+                            );
+                        }
+                        RuntimeState::Failed(err) => {
+                            ui.label(
+                                RichText::new(format!("Runtime error: {err}"))
+                                    .size(11.5)
+                                    .color(Color32::from_rgb(248, 113, 113)),
+                            );
+                        }
+                    }
+                });
+            });
+
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::NONE
+                    .fill(Color32::from_rgb(13, 17, 24))
+                    .inner_margin(egui::Margin::symmetric(24, 18)),
+            )
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        if let Some((msg, is_err)) = &self.status_msg {
+                            let bg = if *is_err {
+                                Color32::from_rgb(69, 20, 26)
+                            } else {
+                                Color32::from_rgb(20, 55, 38)
+                            };
+                            let border = if *is_err {
+                                Color32::from_rgb(220, 53, 69)
+                            } else {
+                                Color32::from_rgb(40, 167, 69)
+                            };
+                            egui::Frame::NONE
+                                .fill(bg)
+                                .stroke(Stroke::new(1.0_f32, border))
+                                .corner_radius(CornerRadius::same(8))
+                                .inner_margin(egui::Margin::symmetric(14, 10))
+                                .show(ui, |ui| {
+                                    ui.label(RichText::new(msg).size(13.0).color(Color32::WHITE));
+                                });
+                            ui.add_space(14.0);
+                        }
+
+                        let filter_lower = self.search_filter.trim().to_lowercase();
+                        if let Some(featured) = self
+                            .catalog
+                            .games
+                            .iter()
+                            .find(|g| {
+                                g.featured
+                                    && (filter_lower.is_empty()
+                                        || g.name.to_lowercase().contains(&filter_lower))
+                            })
+                            .cloned()
+                        {
+                            egui::Frame::NONE
+                                .fill(Color32::from_rgb(22, 34, 28))
+                                .stroke(Stroke::new(1.5_f32, Color32::from_rgb(66, 183, 42)))
+                                .corner_radius(CornerRadius::same(12))
+                                .inner_margin(egui::Margin::symmetric(22, 18))
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        if let Some(tex) = &self.fv_logo_tex {
+                                            let max_w = 210.0;
+                                            let aspect =
+                                                tex.size_vec2().y / tex.size_vec2().x.max(1.0);
+                                            ui.add(
+                                                egui::Image::new(tex)
+                                                    .fit_to_exact_size(Vec2::new(
+                                                        max_w,
+                                                        max_w * aspect,
+                                                    ))
+                                                    .corner_radius(CornerRadius::same(8)),
+                                            );
+                                            ui.add_space(18.0);
+                                        }
+
+                                        ui.vertical(|ui| {
+                                            ui.horizontal(|ui| {
+                                                egui::Frame::NONE
+                                                    .fill(Color32::from_rgb(66, 183, 42))
+                                                    .corner_radius(CornerRadius::same(4))
+                                                    .inner_margin(egui::Margin::symmetric(8, 2))
+                                                    .show(ui, |ui| {
+                                                        ui.label(
+                                                            RichText::new("FEATURED • LIVE SERVER")
+                                                                .size(10.5)
+                                                                .strong()
+                                                                .color(Color32::WHITE),
+                                                        );
+                                                    });
+                                                ui.label(
+                                                    RichText::new(format!(
+                                                        "{} • {}",
+                                                        featured.genre, featured.year
+                                                    ))
+                                                    .size(12.0)
+                                                    .color(Color32::from_rgb(167, 243, 208)),
+                                                );
+                                            });
+
+                                            ui.add_space(6.0);
+                                            ui.label(
+                                                RichText::new(&featured.name)
+                                                    .size(26.0)
+                                                    .strong()
+                                                    .color(Color32::WHITE),
+                                            );
+                                            ui.add_space(4.0);
+                                            ui.label(
+                                                RichText::new(&featured.tagline)
+                                                    .size(13.5)
+                                                    .color(Color32::from_rgb(209, 250, 229)),
+                                            );
+                                            ui.add_space(14.0);
+
+                                            let play_btn = egui::Button::new(
+                                                RichText::new("   ▶  PLAY FARMVILLE NOW   ")
+                                                    .size(15.5)
+                                                    .strong()
+                                                    .color(Color32::WHITE),
+                                            )
+                                            .fill(Color32::from_rgb(66, 183, 42))
+                                            .min_size(Vec2::new(230.0, 40.0))
+                                            .corner_radius(CornerRadius::same(8));
+
+                                            if ui
+                                                .add(play_btn)
+                                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                                .clicked()
+                                            {
+                                                to_launch = Some(featured.clone());
+                                            }
+                                        });
+                                    });
+                                });
+
+                            ui.add_space(22.0);
+                        }
+
+                        ui.label(
+                            RichText::new("Zynga Classic Library")
+                                .size(16.5)
+                                .strong()
+                                .color(Color32::from_rgb(226, 232, 240)),
+                        );
+                        ui.add_space(10.0);
+
+                        let filtered_games: Vec<GameEntry> = self
+                            .catalog
+                            .games
+                            .iter()
+                            .filter(|g| {
+                                filter_lower.is_empty()
+                                    || g.name.to_lowercase().contains(&filter_lower)
+                                    || g.genre.to_lowercase().contains(&filter_lower)
+                            })
+                            .cloned()
+                            .collect();
+
+                        let avail_w = ui.available_width();
+                        let cols = ((avail_w / 260.0).floor() as usize).clamp(2, 4);
+                        let spacing = 14.0;
+                        let card_w = (avail_w - spacing * ((cols - 1) as f32)) / (cols as f32);
+
+                        egui::Grid::new("zynga_games_grid")
+                            .spacing(Vec2::new(spacing, spacing))
+                            .show(ui, |ui| {
+                                for (idx, game) in filtered_games.iter().enumerate() {
+                                    self.render_game_card(ui, game, card_w, &mut to_launch);
+                                    if (idx + 1) % cols == 0 {
+                                        ui.end_row();
+                                    }
+                                }
+                            });
+
+                        ui.add_space(16.0);
+                    });
+            });
+
+        let _ = &self.base_dir;
+        if let Some(game) = to_launch {
+            self.launch_game(game);
+        }
+    }
+
+    fn render_game_card(
+        &self,
+        ui: &mut egui::Ui,
+        game: &GameEntry,
+        card_w: f32,
+        to_launch: &mut Option<GameEntry>,
+    ) {
+        let accent = Color32::from_rgb(game.accent_rgb[0], game.accent_rgb[1], game.accent_rgb[2]);
+        let is_playable = game.enabled && (!game.url.is_empty() || !game.local_url.is_empty());
+
+        let border_col = if is_playable {
+            accent
+        } else {
+            Color32::from_rgb(38, 46, 62)
+        };
+
+        egui::Frame::NONE
+            .fill(Color32::from_rgb(20, 26, 37))
+            .stroke(Stroke::new(1.0_f32, border_col))
+            .corner_radius(CornerRadius::same(10))
+            .inner_margin(egui::Margin::symmetric(14, 14))
+            .show(ui, |ui| {
+                ui.set_width((card_w - 30.0).max(180.0));
+                ui.set_min_height(148.0);
+
+                ui.vertical(|ui| {
+                    ui.horizontal(|ui| {
+                        let (rx, _) =
+                            ui.allocate_exact_size(Vec2::new(34.0, 34.0), Sense::hover());
+                        ui.painter().rect_filled(rx, CornerRadius::same(8), accent);
+                        let initials: String = game
+                            .name
+                            .chars()
+                            .filter(|c| c.is_uppercase())
+                            .take(2)
+                            .collect();
+                        let badge_txt = if initials.is_empty() {
+                            game.name.chars().next().unwrap_or('Z').to_string()
+                        } else {
+                            initials
+                        };
+                        ui.painter().text(
+                            rx.center(),
+                            egui::Align2::CENTER_CENTER,
+                            badge_txt,
+                            FontId::proportional(14.0),
+                            Color32::WHITE,
+                        );
+
+                        ui.add_space(6.0);
+                        ui.vertical(|ui| {
+                            ui.label(
+                                RichText::new(&game.name)
+                                    .size(15.5)
+                                    .strong()
+                                    .color(Color32::WHITE),
+                            );
+                            ui.label(
+                                RichText::new(format!("{} • {}", game.genre, game.year))
+                                    .size(11.0)
+                                    .color(Color32::from_rgb(148, 163, 184)),
+                            );
+                        });
+                    });
+
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new(&game.tagline)
+                            .size(12.0)
+                            .color(Color32::from_rgb(190, 201, 218)),
+                    );
+                    ui.add_space(12.0);
+
+                    if is_playable {
+                        let btn = egui::Button::new(
+                            RichText::new("▶  Play in Basilisk")
+                                .size(13.0)
+                                .strong()
+                                .color(Color32::WHITE),
+                        )
+                        .fill(accent)
+                        .min_size(Vec2::new(ui.available_width(), 32.0))
+                        .corner_radius(CornerRadius::same(6));
+
+                        if ui
+                            .add(btn)
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            *to_launch = Some(game.clone());
+                        }
+                    } else {
+                        let btn = egui::Button::new(
+                            RichText::new("Coming Soon")
+                                .size(12.5)
+                                .color(Color32::from_rgb(148, 163, 184)),
+                        )
+                        .fill(Color32::from_rgb(30, 38, 52))
+                        .min_size(Vec2::new(ui.available_width(), 32.0))
+                        .corner_radius(CornerRadius::same(6));
+
+                        ui.add_enabled(false, btn);
+                    }
+                });
+            });
+    }
+}
+
+fn appdata_runtime_dir() -> PathBuf {
+    if let Ok(local_app_data) = env::var("LOCALAPPDATA") {
+        PathBuf::from(local_app_data)
+            .join("ZyngaGamesHub")
+            .join("runtime_v1")
+    } else {
+        env::temp_dir().join("ZyngaGamesHub").join("runtime_v1")
+    }
+}
+
+fn spawn_runtime_extraction(
+    dest_dir: PathBuf,
+    state: Arc<Mutex<RuntimeState>>,
+    ctx: egui::Context,
+) {
+    thread::spawn(move || {
+        let res = extract_embedded_runtime(&dest_dir, &state, &ctx);
+        match res {
+            Ok(()) => {
+                if let Ok(mut g) = state.lock() {
+                    *g = RuntimeState::Ready(dest_dir);
+                }
+            }
+            Err(e) => {
+                if let Ok(mut g) = state.lock() {
+                    *g = RuntimeState::Failed(e);
+                }
+            }
+        }
+        ctx.request_repaint();
+    });
+}
+
+fn extract_embedded_runtime(
+    dest_dir: &Path,
+    state: &Arc<Mutex<RuntimeState>>,
+    ctx: &egui::Context,
+) -> Result<(), String> {
+    fs::create_dir_all(dest_dir).map_err(|e| format!("Could not create runtime folder: {e}"))?;
+    let reader = Cursor::new(EMBEDDED_RUNTIME_ZIP);
+    let mut archive =
+        zip::ZipArchive::new(reader).map_err(|e| format!("Corrupt embedded runtime zip: {e}"))?;
+    let total = archive.len().max(1);
+
+    for i in 0..archive.len() {
+        let mut file = archive
+            .by_index(i)
+            .map_err(|e| format!("Zip entry error: {e}"))?;
+        let Some(rel_path) = file.enclosed_name().map(|p| p.to_path_buf()) else {
+            continue;
+        };
+        let outpath = dest_dir.join(rel_path);
+        if file.is_dir() {
+            fs::create_dir_all(&outpath).map_err(|e| e.to_string())?;
+        } else {
+            if let Some(parent) = outpath.parent() {
+                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            let mut outfile = File::create(&outpath).map_err(|e| e.to_string())?;
+            io::copy(&mut file, &mut outfile).map_err(|e| e.to_string())?;
+        }
+        if i % 8 == 0 {
+            if let Ok(mut g) = state.lock() {
+                *g = RuntimeState::Extracting((i as f32) / (total as f32));
+            }
+            ctx.request_repaint();
+        }
+    }
+    Ok(())
+}
+
+fn configure_visuals(ctx: &egui::Context) {
+    let mut visuals = egui::Visuals::dark();
+    visuals.panel_fill = Color32::from_rgb(13, 17, 24);
+    visuals.window_fill = Color32::from_rgb(18, 23, 33);
+    ctx.set_visuals(visuals);
+}
+
+fn load_catalog(base_dir: &Path) -> Catalog {
+    let external = base_dir.join("games.json");
+    if let Ok(txt) = fs::read_to_string(&external) {
+        if let Ok(cat) = serde_json::from_str::<Catalog>(&txt) {
+            return cat;
+        }
+    }
+    serde_json::from_str::<Catalog>(EMBEDDED_GAMES_JSON).expect("Valid embedded games.json")
+}
+
+fn load_logo_texture(ctx: &egui::Context) -> Option<TextureHandle> {
+    let img = image::load_from_memory(EMBEDDED_FV_LOGO).ok()?.to_rgba8();
+    let size = [img.width() as usize, img.height() as usize];
+    let color_img = egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw());
+    Some(ctx.load_texture("farmville_logo", color_img, egui::TextureOptions::LINEAR))
+}
+
+fn load_window_icon() -> Option<egui::IconData> {
+    let img = image::load_from_memory(EMBEDDED_ICON).ok()?.to_rgba8();
+    let (width, height) = img.dimensions();
+    Some(egui::IconData {
+        rgba: img.into_raw(),
+        width,
+        height,
+    })
+}
+
+fn spawn_health_check(
+    remote_url: String,
+    local_url: String,
+    state: Arc<Mutex<ServerState>>,
+    ctx: egui::Context,
+) {
+    thread::spawn(move || {
+        let agent = ureq::AgentBuilder::new()
+            .timeout(Duration::from_secs(6))
+            .user_agent(LAUNCHER_USER_AGENT)
+            .build();
+
+        let check = |base: &str| -> bool {
+            let trimmed = base.trim().trim_end_matches('/');
+            if trimmed.is_empty() {
+                return false;
+            }
+            let url = format!("{trimmed}/health");
+            agent
+                .get(&url)
+                .call()
+                .map(|r| r.status() == 200)
+                .unwrap_or(false)
+        };
+
+        let result = if check(&remote_url) {
+            ServerState::OnlineRemote
+        } else if check(&local_url) {
+            ServerState::OnlineLocal
+        } else {
+            ServerState::Offline
+        };
+
+        if let Ok(mut guard) = state.lock() {
+            *guard = result;
+        }
+        ctx.request_repaint();
+    });
+}
+
+fn enumerate_mozilla_windows() -> Vec<(HWND, u32)> {
+    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        if IsWindowVisible(hwnd) == 0 {
+            return 1;
+        }
+        let mut class_buf = [0u16; 64];
+        let len = GetClassNameW(hwnd, class_buf.as_mut_ptr(), class_buf.len() as i32);
+        if len > 0 {
+            let class_name = String::from_utf16_lossy(&class_buf[..len as usize]);
+            if class_name == "MozillaWindowClass" {
+                let mut pid: u32 = 0;
+                GetWindowThreadProcessId(hwnd, &mut pid);
+                let list = &mut *(lparam as *mut Vec<(HWND, u32)>);
+                list.push((hwnd, pid));
+            }
+        }
+        1
+    }
+
+    let mut results: Vec<(HWND, u32)> = Vec::new();
+    unsafe {
+        EnumWindows(
+            Some(enum_proc),
+            (&mut results as *mut Vec<(HWND, u32)>) as LPARAM,
+        );
+    }
+    results
+}
+
+fn find_target_mozilla_window(spawned_pid: u32, pre_existing: &HashSet<HWND>) -> Option<HWND> {
+    let windows = enumerate_mozilla_windows();
+    if let Some((hwnd, _)) = windows.iter().find(|(_, pid)| *pid == spawned_pid) {
+        return Some(*hwnd);
+    }
+    windows
+        .into_iter()
+        .find(|(hwnd, _)| !pre_existing.contains(hwnd))
+        .map(|(hwnd, _)| hwnd)
+}
+
+fn dock_hwnd_into_parent(child_hwnd: HWND, parent_hwnd: HWND) {
+    unsafe {
+        SetParent(child_hwnd, parent_hwnd);
+        let style = GetWindowLongPtrW(child_hwnd, GWL_STYLE) as u32;
+        let stripped = style
+            & !(WS_POPUP
+                | WS_CAPTION
+                | WS_THICKFRAME
+                | WS_MINIMIZEBOX
+                | WS_MAXIMIZEBOX
+                | WS_SYSMENU);
+        let child_style = stripped | WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN;
+        SetWindowLongPtrW(child_hwnd, GWL_STYLE, child_style as isize);
+        SetWindowPos(
+            child_hwnd,
+            0,
+            0,
+            TOP_BAR_HEIGHT_LOGICAL as i32,
+            1024,
+            700,
+            SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_NOZORDER,
+        );
+        ShowWindow(child_hwnd, SW_SHOW);
+    }
+}
+
+fn undock_hwnd(child_hwnd: HWND) {
+    unsafe {
+        SetParent(child_hwnd, 0);
+        let style = (WS_OVERLAPPEDWINDOW | WS_VISIBLE) as isize;
+        SetWindowLongPtrW(child_hwnd, GWL_STYLE, style);
+        SetWindowPos(
+            child_hwnd,
+            0,
+            100,
+            80,
+            1150,
+            780,
+            SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_NOZORDER,
+        );
+        ShowWindow(child_hwnd, SW_RESTORE);
+        SetForegroundWindow(child_hwnd);
+    }
+}
+
+fn main() -> eframe::Result<()> {
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("Zynga Classic Games Hub")
+        .with_inner_size([1120.0, 760.0])
+        .with_min_inner_size([860.0, 600.0]);
+
+    if let Some(icon) = load_window_icon() {
+        viewport = viewport.with_icon(Arc::new(icon));
+    }
+
+    let options = eframe::NativeOptions {
+        viewport,
+        ..Default::default()
+    };
+
+    eframe::run_native(
+        "Zynga Classic Games Hub",
+        options,
+        Box::new(|cc| Ok(Box::new(ZyngaLauncherApp::new(cc)))),
+    )
+}

@@ -30,4 +30,7 @@ assethash/**/*.json
 /accounts.json
 /google_oauth.json
 /smtp_config.json
+/downloads/
+/launcher/target/
+/launcher/assets/runtime_bundle.zip
 /tmp/

@@ -1,0 +1,101 @@
+{
+  "app_title": "Zynga Classic Games Hub",
+  "games": [
+    {
+      "id": "farmville",
+      "name": "FarmVille",
+      "tagline": "Plow, plant, harvest, and build your dream farm with neighbors!",
+      "genre": "Farming Simulation",
+      "year": "2009",
+      "url": "https://wielder-grading-unleaded.ngrok-free.dev/",
+      "local_url": "http://127.0.0.1:5500/",
+      "accent_rgb": [66, 183, 42],
+      "featured": true,
+      "enabled": true
+    },
+    {
+      "id": "cityville",
+      "name": "CityVille",
+      "tagline": "Build and manage a bustling metropolis from a tiny town to a mega-city.",
+      "genre": "City Builder",
+      "year": "2010",
+      "url": "",
+      "local_url": "",
+      "accent_rgb": [24, 119, 242],
+      "featured": false,
+      "enabled": false
+    },
+    {
+      "id": "frontierville",
+      "name": "FrontierVille",
+      "tagline": "Tame the Wild West, raise a family, and defend your homestead.",
+      "genre": "Frontier Adventure",
+      "year": "2010",
+      "url": "",
+      "local_url": "",
+      "accent_rgb": [217, 119, 36],
+      "featured": false,
+      "enabled": false
+    },
+    {
+      "id": "castleville",
+      "name": "CastleVille",
+      "tagline": "Craft magical items, push back the Gloom, and build a royal kingdom.",
+      "genre": "Fantasy Kingdom",
+      "year": "2011",
+      "url": "",
+      "local_url": "",
+      "accent_rgb": [138, 79, 255],
+      "featured": false,
+      "enabled": false
+    },
+    {
+      "id": "cafeworld",
+      "name": "Cafe World",
+      "tagline": "Cook delicious dishes, design your diner, and serve hungry customers.",
+      "genre": "Restaurant Sim",
+      "year": "2009",
+      "url": "",
+      "local_url": "",
+      "accent_rgb": [229, 72, 77],
+      "featured": false,
+      "enabled": false
+    },
+    {
+      "id": "yoville",
+      "name": "YoVille",
+      "tagline": "Decorate apartments, dress up your avatar, and hang out live with friends.",
+      "genre": "Virtual World",
+      "year": "2008",
+      "url": "",
+      "local_url": "",
+      "accent_rgb": [236, 72, 153],
+      "featured": false,
+      "enabled": false
+    },
+    {
+      "id": "petville",
+      "name": "PetVille",
+      "tagline": "Adopt an adorable virtual pet, customize rooms, and visit neighbor pets.",
+      "genre": "Virtual Pet",
+      "year": "2009",
+      "url": "",
+      "local_url": "",
+      "accent_rgb": [245, 158, 11],
+      "featured": false,
+      "enabled": false
+    },
+    {
+      "id": "fishville",
+      "name": "FishVille",
+      "tagline": "Raise exotic tropical fish and decorate vibrant underwater aquariums.",
+      "genre": "Aquarium Sim",
+      "year": "2009",
+      "url": "",
+      "local_url": "",
+      "accent_rgb": [14, 165, 233],
+      "featured": false,
+      "enabled": false
+    }
+  ]
+}

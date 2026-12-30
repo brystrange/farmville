@@ -137,6 +137,14 @@
                 <button type="submit" class="play-btn">Play FarmVille Now</button>
             </form>
 
+            {% if launcher_available %}
+            <a href="/download/ZyngaGamesLauncher.exe" style="display: block; text-decoration: none; margin-top: 8px;">
+                <button type="button" class="btn-secondary" style="color: #1877f2; border-color: #b6d4fe; background: #f0f7ff;">
+                    ⬇ Download Zynga Games Desktop App (.exe)
+                </button>
+            </a>
+            {% endif %}
+
             <div class="divider"><span>or sign in / create account</span></div>
 
             <div class="tabs">

@@ -59,7 +59,7 @@ import auth
 import mailer
 from engine import timestamp_now
 from version import version_name
-from bundle import BASE_DIR, ASSETS_DIR, EMBEDS_DIR, ASSETHASH_DIR, PATCHED_ASSETS_DIR, TEMPLATES_DIR, XML_DIR, UNHANDLED_LOG
+from bundle import BASE_DIR, ASSETS_DIR, EMBEDS_DIR, ASSETHASH_DIR, PATCHED_ASSETS_DIR, TEMPLATES_DIR, XML_DIR, DOWNLOADS_DIR, UNHANDLED_LOG
 from player import save_session
 
 BIND_HOST = _args.host
@@ -82,6 +82,24 @@ app: Flask = Flask(__name__)
 print (" [+] Configuring server routes...")
 
 # Templates
+
+def _launcher_available() -> bool:
+    return os.path.exists(os.path.join(DOWNLOADS_DIR, "ZyngaGamesLauncher.exe"))
+
+@app.context_processor
+def inject_launcher_status():
+    return {"launcher_available": _launcher_available()}
+
+@app.route("/download/ZyngaGamesLauncher.exe", methods=['GET'])
+def download_launcher():
+    if not _launcher_available():
+        return Response("Desktop launcher is not built on this server yet.", status=404)
+    return send_from_directory(
+        DOWNLOADS_DIR,
+        "ZyngaGamesLauncher.exe",
+        as_attachment=True,
+        download_name="ZyngaGamesLauncher.exe",
+    )
 
 @app.route("/", methods=['GET', 'POST'])
 def login():
