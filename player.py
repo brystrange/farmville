@@ -240,11 +240,12 @@ def social_network_friends(UID: str) -> list:
         save = village(uid)
         if save is None:
             continue
-        name = save["userInfo"].get("attr", {}).get("name", "Farmer")
+        raw_name = str(save["userInfo"].get("attr", {}).get("name", "Farmer") or "Farmer").strip()
+        short_name = raw_name if len(raw_name) <= 10 else (raw_name[:8] + "..")
         friends.append({
             "uid": uid,
-            "first_name": name,
-            "name": name,
+            "first_name": short_name,
+            "name": short_name,
             "pic_square": profile_pic(uid),
             "sex": "",
         })
