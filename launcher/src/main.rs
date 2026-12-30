@@ -1352,12 +1352,9 @@ impl ClassicHubApp {
                     ui.add_space(12.0);
                     if let Some(u) = &user_opt {
                         ui.label(
-                            RichText::new(format!(
-                                "Welcome, {}  |  Lv {}  |  {} Coins  |  {} Cash",
-                                u.farm_name, u.level, u.gold, u.cash
-                            ))
-                            .size(12.0)
-                            .color(Color32::from_rgb(216, 223, 234)),
+                            RichText::new(format!("Welcome, {}", u.farm_name))
+                                .size(12.5)
+                                .color(Color32::from_rgb(216, 223, 234)),
                         );
                     }
 
