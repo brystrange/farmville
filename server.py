@@ -891,6 +891,20 @@ _READONLY_GATEWAY_CALLS = frozenset({
 
 @app.route("/flashservices/gateway.php", methods=['POST'])
 def flashservices_gateway():
+    try:
+        return _flashservices_gateway_impl()
+    except Exception as exc:
+        import traceback
+        tb = traceback.format_exc()
+        print(f"[!] GATEWAY ERROR: {exc}\n{tb}")
+        try:
+            with open(os.path.join(BASE_DIR, "gateway_errors.log"), "a", encoding="utf-8") as gf:
+                gf.write(f"=== {timestamp_now()} ===\n{tb}\n")
+        except Exception:
+            pass
+        raise
+
+def _flashservices_gateway_impl():
     resp_msg = remoting.decode(request.data)
     resps = []
     reqs = resp_msg.bodies[0][1].body[1]
