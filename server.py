@@ -207,17 +207,14 @@ def register():
 
 @app.route("/verify", methods=['GET'])
 def verify_email():
-    google_enabled = auth.is_google_oauth_enabled()
     token = request.args.get('token', '')
     email, error = auth.verify_email_token(token)
     if error:
-        return render_template("login.html", version=version_name, error=error, google_enabled=google_enabled), 400
+        return render_template("verify.html", error=error), 400
     print("[VERIFY] EMAIL:", email)
     return render_template(
-        "login.html",
-        version=version_name,
+        "verify.html",
         notice="Your email is verified! You can now sign in and play.",
-        google_enabled=google_enabled,
     )
 
 @app.route("/resend-verification", methods=['POST'])
