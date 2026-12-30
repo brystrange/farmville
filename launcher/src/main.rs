@@ -317,10 +317,12 @@ user_pref("dom.webnotifications.enabled", false);
 user_pref("network.http.max-connections", 256);
 user_pref("network.http.max-persistent-connections-per-server", 32);
 user_pref("network.http.max-persistent-connections-per-proxy", 32);
+user_pref("network.http.max-urgent-start-excessive-connections-per-host", 16);
 user_pref("browser.cache.memory.enable", true);
 user_pref("browser.cache.memory.capacity", 262144);
 user_pref("browser.cache.memory.max_entry_size", 51200);
 user_pref("browser.cache.disk.enable", true);
+user_pref("browser.cache.disk.smart_size.enabled", false);
 user_pref("browser.cache.disk.capacity", 1048576);
 user_pref("browser.cache.check_doc_frequency", 3);
 user_pref("browser.shell.checkDefaultBrowser", false);
@@ -357,14 +359,22 @@ user_pref("toolkit.telemetry.enabled", false);
     }
 
     fn choose_launch_base(&self, game: &GameEntry) -> String {
-        let state = *self.server_state.lock().unwrap();
-        if state == ServerState::OnlineLocal && !game.local_url.trim().is_empty() {
-            return game.local_url.trim().trim_end_matches('/').to_string();
+        let local = game.local_url.trim().trim_end_matches('/');
+        if !local.is_empty() {
+            if let Ok(addr) = "127.0.0.1:5500".parse() {
+                if std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(80)).is_ok() {
+                    return local.to_string();
+                }
+            }
+            let state = *self.server_state.lock().unwrap();
+            if state == ServerState::OnlineLocal {
+                return local.to_string();
+            }
         }
         if !game.url.trim().is_empty() {
             game.url.trim().trim_end_matches('/').to_string()
         } else {
-            game.local_url.trim().trim_end_matches('/').to_string()
+            local.to_string()
         }
     }
 

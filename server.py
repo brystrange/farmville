@@ -1,9 +1,13 @@
 print (" [+] Loading basics...")
 import os
 import sys
+import gzip
 import json
 import secrets
 import argparse
+import mimetypes
+import threading
+from collections import OrderedDict
 from datetime import timedelta
 from urllib.parse import urlencode
 
@@ -83,11 +87,27 @@ app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 31536000
 app.permanent_session_lifetime = timedelta(days=30)
 
 _STATIC_CACHE_PREFIXES = ("/assets/", "/embeds/", "/xml/", "/assethash/", "/img/", "/css/")
+_COMPRESSIBLE_PREFIXES = ("text/", "application/json", "application/javascript", "application/xml", "application/x-amf", "image/svg+xml")
 
 @app.after_request
 def add_performance_cache_headers(resp: Response) -> Response:
     if resp.status_code in (200, 304) and request.path.startswith(_STATIC_CACHE_PREFIXES):
         resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+    if (
+        resp.status_code == 200
+        and not resp.direct_passthrough
+        and "Content-Encoding" not in resp.headers
+        and "gzip" in request.headers.get("Accept-Encoding", "").lower()
+        and any((resp.mimetype or "").startswith(p) for p in _COMPRESSIBLE_PREFIXES)
+    ):
+        data = resp.get_data()
+        if len(data) > 1024:
+            compressed = gzip.compress(data, compresslevel=5)
+            if len(compressed) < len(data):
+                resp.set_data(compressed)
+                resp.headers["Content-Encoding"] = "gzip"
+                resp.headers["Content-Length"] = str(len(compressed))
+                resp.headers["Vary"] = "Accept-Encoding"
     return resp
 
 print (" [+] Configuring server routes...")
@@ -743,8 +763,50 @@ def stub_grass_themeBackground_825():
 def toolbar32x32():
     return send_from_directory(ASSETS_DIR, "promo_bar/8c22dd1b08e3909a073485e7fa956758.png", mimetype='image/png')
 
+_ASSETS_ROOT_REAL = os.path.realpath(ASSETS_DIR)
+_asset_cache: OrderedDict[str, tuple[bytes, str]] = OrderedDict()
+_asset_cache_bytes = 0
+_asset_cache_lock = threading.Lock()
+_ASSET_CACHE_MAX_BYTES = 128 * 1024 * 1024
+_ASSET_CACHE_MAX_FILE = 512 * 1024
+
 @app.route("/assets/<path:path>", methods=['GET'])
 def assets(path):
+    global _asset_cache_bytes
+    with _asset_cache_lock:
+        cached = _asset_cache.get(path)
+        if cached is not None:
+            _asset_cache.move_to_end(path)
+            data, mime = cached
+            return Response(data, mimetype=mime)
+
+    full_path = os.path.realpath(os.path.join(_ASSETS_ROOT_REAL, path))
+    if not (full_path == _ASSETS_ROOT_REAL or full_path.startswith(_ASSETS_ROOT_REAL + os.sep)):
+        return Response("Forbidden", status=403)
+    if not os.path.isfile(full_path):
+        return Response("Not found", status=404)
+
+    try:
+        size = os.path.getsize(full_path)
+    except OSError:
+        return Response("Not found", status=404)
+
+    if size <= _ASSET_CACHE_MAX_FILE:
+        try:
+            with open(full_path, "rb") as f:
+                data = f.read()
+            mime = mimetypes.guess_type(full_path)[0] or "application/octet-stream"
+            with _asset_cache_lock:
+                if path not in _asset_cache:
+                    while _asset_cache_bytes + len(data) > _ASSET_CACHE_MAX_BYTES and _asset_cache:
+                        _, (old_data, _) = _asset_cache.popitem(last=False)
+                        _asset_cache_bytes -= len(old_data)
+                    _asset_cache[path] = (data, mime)
+                    _asset_cache_bytes += len(data)
+            return Response(data, mimetype=mime)
+        except OSError:
+            pass
+
     return send_from_directory(ASSETS_DIR, path)
 
 @app.route("/masterysigns/v1/masterysign_items.amf.gz", methods=['GET'])
