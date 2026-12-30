@@ -7,7 +7,7 @@ import time
 from werkzeug.security import generate_password_hash, check_password_hash
 
 from bundle import BASE_DIR
-from player import new_village, all_saves_uids, load_saves
+from player import new_village, all_saves_uids, all_saves_info, load_saves
 
 ACCOUNTS_FILE = os.path.join(BASE_DIR, "accounts.json")
 SECRET_KEY_FILE = os.path.join(BASE_DIR, ".secret_key")
@@ -70,6 +70,15 @@ def _save_accounts(accounts: dict) -> None:
     os.replace(tmp, ACCOUNTS_FILE)
 
 
+def _is_farm_name_taken(accounts: dict, username: str) -> bool:
+    target = username.strip().lower()
+    if target == "acidcaos":
+        return True
+    if any((acc.get("username") or "").strip().lower() == target for acc in accounts.values()):
+        return True
+    return any((s.get("name") or "").strip().lower() == target for s in all_saves_info())
+
+
 def register_user(email: str, username: str, password: str) -> tuple[str | None, str | None, str | None]:
     """Create a new unverified player account and dedicated farm, returning (uid, verify_token, error)."""
     email = (email or "").strip().lower()
@@ -86,6 +95,8 @@ def register_user(email: str, username: str, password: str) -> tuple[str | None,
         accounts = _load_accounts()
         if email in accounts:
             return None, None, "An account with this email already exists."
+        if _is_farm_name_taken(accounts, username):
+            return None, None, "That farm name is already taken. Please choose another."
 
         uid = new_village(name=username)
         verify_token = secrets.token_urlsafe(32)
@@ -205,10 +216,14 @@ def authenticate_google_user(email: str, google_sub: str, display_name: str) -> 
                 _save_accounts(accounts)
             uid = account["uid"]
         else:
-            uid = new_village(name=clean_name)
+            unique_name = clean_name
+            if _is_farm_name_taken(accounts, unique_name):
+                suffix = f"_{secrets.token_hex(2)}"
+                unique_name = f"{clean_name[:32 - len(suffix)]}{suffix}"
+            uid = new_village(name=unique_name)
             accounts[email] = {
                 "email": email,
-                "username": clean_name,
+                "username": unique_name,
                 "uid": uid,
                 "password_hash": None,
                 "google_sub": google_sub,
