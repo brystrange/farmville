@@ -1194,7 +1194,7 @@ impl ClassicHubApp {
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
                     let back_btn = egui::Button::new(
-                        RichText::new("  <- Back to Games Menu  ")
+                        RichText::new("  < Menu  ")
                             .size(12.5)
                             .strong()
                             .color(Color32::WHITE),
