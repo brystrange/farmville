@@ -191,10 +191,27 @@ impl ZyngaLauncherApp {
 user_pref("plugin.state.flash", 2);
 user_pref("plugins.notifyMissingFlash", false);
 user_pref("dom.ipc.plugins.flash.disable-protected-mode", true);
-user_pref("dom.ipc.plugins.asyncdrawing.enabled", false);
+user_pref("dom.ipc.plugins.asyncdrawing.enabled", true);
+user_pref("layers.acceleration.force-enabled", true);
+user_pref("gfx.direct2d.disabled", false);
 user_pref("general.useragent.override", "{ua}");
 user_pref("toolkit.legacyUserProfileCustomizations.stylesheets", true);
 user_pref("browser.tabs.drawInTitlebar", false);
+user_pref("signon.rememberSignons", false);
+user_pref("signon.autofillForms", false);
+user_pref("signon.generation.enabled", false);
+user_pref("browser.formfill.enable", false);
+user_pref("permissions.default.desktop-notification", 2);
+user_pref("dom.webnotifications.enabled", false);
+user_pref("network.http.max-connections", 256);
+user_pref("network.http.max-persistent-connections-per-server", 32);
+user_pref("network.http.max-persistent-connections-per-proxy", 32);
+user_pref("browser.cache.memory.enable", true);
+user_pref("browser.cache.memory.capacity", 262144);
+user_pref("browser.cache.memory.max_entry_size", 51200);
+user_pref("browser.cache.disk.enable", true);
+user_pref("browser.cache.disk.capacity", 1048576);
+user_pref("browser.cache.check_doc_frequency", 3);
 user_pref("browser.shell.checkDefaultBrowser", false);
 user_pref("browser.startup.homepage_override.mstone", "ignore");
 user_pref("startup.homepage_welcome_url", "");
@@ -1152,10 +1169,10 @@ fn spawn_health_check(
                 .unwrap_or(false)
         };
 
-        let result = if check(&remote_url) {
-            ServerState::OnlineRemote
-        } else if check(&local_url) {
+        let result = if check(&local_url) {
             ServerState::OnlineLocal
+        } else if check(&remote_url) {
+            ServerState::OnlineRemote
         } else {
             ServerState::Offline
         };

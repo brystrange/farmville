@@ -4,6 +4,7 @@ import sys
 import json
 import secrets
 import argparse
+from datetime import timedelta
 from urllib.parse import urlencode
 
 # Parsed before anything heavy loads, so --help/bad args answer immediately
@@ -78,6 +79,16 @@ def _play_redirect(use_ruffle: bool):
     return redirect("/ruffle.html" if use_ruffle else "/play.html")
 
 app: Flask = Flask(__name__)
+app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 31536000
+app.permanent_session_lifetime = timedelta(days=30)
+
+_STATIC_CACHE_PREFIXES = ("/assets/", "/embeds/", "/xml/", "/assethash/", "/img/", "/css/")
+
+@app.after_request
+def add_performance_cache_headers(resp: Response) -> Response:
+    if resp.status_code in (200, 304) and request.path.startswith(_STATIC_CACHE_PREFIXES):
+        resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+    return resp
 
 print (" [+] Configuring server routes...")
 
@@ -104,27 +115,31 @@ def download_launcher():
 
 @app.route("/", methods=['GET', 'POST'])
 def login():
-    # Log out previous session
-    session.pop('UID', default=None)
-    # Reload saves (not static villages nor quests). Allows saves modification without server reset
-    load_saves()
     google_enabled = auth.is_google_oauth_enabled()
-    if request.method == 'POST':
-        email = request.form.get('email', '')
-        password = request.form.get('password', '')
-        uid, error, needs_verification = auth.authenticate_user(email, password)
-        if error:
-            return render_template(
-                "login.html",
-                version=version_name,
-                error=error,
-                unverified_email=(email if needs_verification else ""),
-                google_enabled=google_enabled,
-            ), 401
-        session['UID'] = uid
-        print("[LOGIN] EMAIL:", email, "UID:", uid)
-        return _play_redirect(request.form.get('RUFFLE') == '1')
-    return render_template("login.html", version=version_name, google_enabled=google_enabled)
+    if request.method == 'GET':
+        if request.args.get('switch') != '1' and session.get('UID') in all_saves_uids():
+            in_launcher = "ZyngaGamesLauncher" in request.headers.get("User-Agent", "")
+            return _play_redirect(use_ruffle=False if in_launcher else (session.get('USE_RUFFLE') == True))
+        return render_template("login.html", version=version_name, google_enabled=google_enabled)
+
+    session.pop('UID', default=None)
+    email = request.form.get('email', '')
+    password = request.form.get('password', '')
+    uid, error, needs_verification = auth.authenticate_user(email, password)
+    if error:
+        return render_template(
+            "login.html",
+            version=version_name,
+            error=error,
+            unverified_email=(email if needs_verification else ""),
+            google_enabled=google_enabled,
+        ), 401
+    use_ruffle = (request.form.get('RUFFLE') == '1')
+    session.permanent = True
+    session['UID'] = uid
+    session['USE_RUFFLE'] = use_ruffle
+    print("[LOGIN] EMAIL:", email, "UID:", uid)
+    return _play_redirect(use_ruffle)
 
 @app.route("/register", methods=['POST'])
 def register():
@@ -289,6 +304,8 @@ def quickplay():
         uid = new_village(name="Farmer")
         session['UID'] = uid
     use_ruffle = (request.values.get('RUFFLE') == '1')
+    session.permanent = True
+    session['USE_RUFFLE'] = use_ruffle
     return _play_redirect(use_ruffle)
 
 @app.route("/auth/google", methods=['GET'])
@@ -515,15 +532,10 @@ def report_exception():
 
 @app.route("/record_stats.php", methods=['POST'])
 def record_stats():
-    stats = json.loads(request.data)
-    print("[+] Stats:")
-    for i in stats["stats"]:
-        print(" * ", i["statfunction"], ": ", i["data"], sep="")
     return "{}"
 
 @app.route("/report_log.php", methods=['POST'])
 def report_log():
-    print("[+] Log:", request.data.decode("utf-8"))
     return "{}"
 
 @app.route("/cb.php", methods=['POST'])
@@ -567,19 +579,33 @@ def log_unhandled_command(function_name, params) -> None:
     except Exception as e:
         print(f"[!] Failed to write to unhandled.log: {e}")
 
+_READONLY_GATEWAY_CALLS = frozenset({
+    "FriendSetService.getBatchFriendSetData",
+    "LonelyAnimalFriendSetService.getLonelyAnimalFriendSetData",
+    "LeaderboardService.getBatchFriendLists",
+    "PigoService.getGameSettings",
+    "WatchToEarnRewardGrantService.getUserZid",
+    "WatchToEarnRewardGrantService.generateDailyTokens",
+    "AutomatedMessagesService.scheduleChecks",
+    "FarmQuestService.askForQuestItem",
+    "FarmQuestService.recordQuestItemRequest",
+})
+
 @app.route("/flashservices/gateway.php", methods=['POST'])
 def flashservices_gateway():
     resp_msg = remoting.decode(request.data)
-    # print("[+] Gateway AMF3 Request:", resp_msg)
     resps = []
     reqs = resp_msg.bodies[0][1].body[1]
-    # pyamf may decode the AMF0 requests array as an ECMA (associative) array
-    # (a dict keyed by index) instead of a strict array (a list) - normalize.
     if isinstance(reqs, dict):
         reqs = [reqs[k] for k in sorted(reqs.keys(), key=int)]
+    needs_save = False
     for reqq in reqs:
-
-        print(f"[+] {reqq.functionName}: {reqq['params']}")
+        params_preview = str(reqq['params'])
+        if len(params_preview) > 160:
+            params_preview = params_preview[:160] + "...]"
+        print(f"[+] {reqq.functionName}: {params_preview}")
+        if reqq.functionName not in _READONLY_GATEWAY_CALLS:
+            needs_save = True
         UID = resp_msg.bodies[0][1].body[0]["uid"]
         if 'UID' not in session or session['UID'] != UID:
             return Response("Unauthorized", status=401)
@@ -958,7 +984,8 @@ def flashservices_gateway():
 
     assert len(resps) == len(reqs)
 
-    save_session(UID)
+    if needs_save:
+        save_session(UID)
 
     emsg = {
         "serverTime": timestamp_now(),
@@ -987,4 +1014,9 @@ if __name__ == '__main__':
     app.root_path = BASE_DIR
     app.template_folder = TEMPLATES_DIR
     app.static_folder = TEMPLATES_DIR
-    app.run(host=BIND_HOST, port=BIND_PORT, debug=False, threaded=True)
+    try:
+        from waitress import serve
+        print(f" * Serving with Waitress WSGI on http://{BIND_HOST}:{BIND_PORT} (32 threads, keep-alive enabled)")
+        serve(app, host=BIND_HOST, port=BIND_PORT, threads=32, connection_limit=512, channel_timeout=60)
+    except ImportError:
+        app.run(host=BIND_HOST, port=BIND_PORT, debug=False, threaded=True)
