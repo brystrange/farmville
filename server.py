@@ -95,6 +95,9 @@ print (" [+] Configuring server routes...")
 # Templates
 
 def _launcher_path() -> str:
+    fb_path = os.path.join(DOWNLOADS_DIR, "fbclassicHub.exe")
+    if os.path.exists(fb_path):
+        return fb_path
     return os.path.join(DOWNLOADS_DIR, "ZyngaGamesLauncher.exe")
 
 def _launcher_available() -> bool:
@@ -106,21 +109,24 @@ def _launcher_size_mb() -> str:
     return f"{os.path.getsize(_launcher_path()) / (1024 * 1024):.1f}"
 
 def _is_desktop_launcher() -> bool:
-    return "ZyngaGamesLauncher" in request.headers.get("User-Agent", "")
+    ua = request.headers.get("User-Agent", "")
+    return ("fbclassicHub" in ua) or ("ZyngaGamesLauncher" in ua)
 
 @app.context_processor
 def inject_launcher_status():
     return {"launcher_available": _launcher_available() and not _is_desktop_launcher()}
 
+@app.route("/download/fbclassicHub.exe", methods=['GET'])
 @app.route("/download/ZyngaGamesLauncher.exe", methods=['GET'])
 def download_launcher():
     if not _launcher_available():
         return Response("Desktop launcher is not built on this server yet.", status=404)
+    path = _launcher_path()
     return send_from_directory(
         DOWNLOADS_DIR,
-        "ZyngaGamesLauncher.exe",
+        os.path.basename(path),
         as_attachment=True,
-        download_name="ZyngaGamesLauncher.exe",
+        download_name="fbclassicHub.exe",
     )
 
 LANDING_PAGE_URL = os.environ.get("LANDING_PAGE_URL", "https://fbclassic2009.web.app/").strip()
