@@ -667,6 +667,30 @@ impl ClassicHubApp {
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         self.render_server_pill(ui);
+                        ui.add_space(6.0);
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("Reload")
+                                        .size(11.5)
+                                        .strong()
+                                        .color(Color32::WHITE),
+                                )
+                                .fill(FB_BLUE_BTN)
+                                .stroke(Stroke::new(1.0_f32, FB_BLUE_DARK))
+                                .corner_radius(CornerRadius::same(3)),
+                            )
+                            .clicked()
+                        {
+                            let (remote, local) = self.active_api_bases();
+                            *self.server_state.lock().unwrap() = ServerState::Checking;
+                            spawn_health_check(
+                                remote,
+                                local,
+                                Arc::clone(&self.server_state),
+                                ctx.clone(),
+                            );
+                        }
                     });
                 });
             });
@@ -1199,24 +1223,22 @@ impl ClassicHubApp {
                     );
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if has_hwnd {
-                            let dock_label = if is_docked {
-                                "  Pop Out Window  "
-                            } else {
-                                "  Dock Inside App  "
-                            };
-                            let dock_btn = egui::Button::new(
-                                RichText::new(dock_label)
-                                    .size(12.0)
-                                    .strong()
-                                    .color(Color32::WHITE),
-                            )
-                            .fill(FB_GREEN)
-                            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(59, 110, 34)))
-                            .corner_radius(CornerRadius::same(3));
-                            if ui.add(dock_btn).clicked() {
-                                toggle_dock = true;
-                            }
+                        let dock_label = if is_docked {
+                            "  Pop Out Window  "
+                        } else {
+                            "  Dock Inside App  "
+                        };
+                        let dock_btn = egui::Button::new(
+                            RichText::new(dock_label)
+                                .size(12.0)
+                                .strong()
+                                .color(Color32::WHITE),
+                        )
+                        .fill(FB_GREEN)
+                        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(59, 110, 34)))
+                        .corner_radius(CornerRadius::same(3));
+                        if ui.add_enabled(has_hwnd, dock_btn).clicked() {
+                            toggle_dock = true;
                         }
 
                         ui.add_space(6.0);
@@ -1385,6 +1407,39 @@ impl ClassicHubApp {
 
                         ui.add_space(8.0);
                         self.render_server_pill(ui);
+
+                        ui.add_space(6.0);
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("Reload")
+                                        .size(11.5)
+                                        .strong()
+                                        .color(Color32::WHITE),
+                                )
+                                .fill(FB_BLUE_BTN)
+                                .stroke(Stroke::new(1.0_f32, FB_BLUE_DARK))
+                                .corner_radius(CornerRadius::same(3)),
+                            )
+                            .clicked()
+                        {
+                            let (remote, local) = self.active_api_bases();
+                            *self.server_state.lock().unwrap() = ServerState::Checking;
+                            spawn_health_check(
+                                remote.clone(),
+                                local.clone(),
+                                Arc::clone(&self.server_state),
+                                ctx.clone(),
+                            );
+                            if let Some(sess) = &self.session {
+                                self.auth_rx = Some(spawn_session_refresh(
+                                    remote,
+                                    local,
+                                    sess.token.clone(),
+                                    ctx.clone(),
+                                ));
+                            }
+                        }
 
                         ui.add_space(10.0);
                         ui.add(
