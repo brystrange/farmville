@@ -6,6 +6,7 @@ use std::fs::{self, File};
 use std::io::{self, Cursor};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -15,14 +16,17 @@ use eframe::egui::{
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use serde::{Deserialize, Serialize};
-use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, RECT};
+use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, POINT, RECT};
+use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetClientRect, GetWindowLongPtrW, GetWindowThreadProcessId,
-    IsWindow, IsWindowVisible, MoveWindow, PostMessageW, SetForegroundWindow, SetParent,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_STYLE, SWP_FRAMECHANGED, SWP_NOZORDER,
-    SWP_SHOWWINDOW, SW_RESTORE, SW_SHOW, WM_CLOSE, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN,
-    WS_CLIPSIBLINGS, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_SYSMENU,
-    WS_THICKFRAME, WS_VISIBLE,
+    IsIconic, IsWindow, IsWindowVisible, PostMessageW, SetForegroundWindow, SetParent,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, GWLP_HWNDPARENT, GWL_EXSTYLE, GWL_STYLE,
+    SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE,
+    SW_RESTORE, SW_SHOW, SW_SHOWNA, WM_CLOSE, WS_BORDER, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN,
+    WS_CLIPSIBLINGS, WS_DLGFRAME, WS_EX_APPWINDOW, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME,
+    WS_EX_TOOLWINDOW, WS_EX_WINDOWEDGE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_OVERLAPPEDWINDOW,
+    WS_POPUP, WS_SYSMENU, WS_THICKFRAME, WS_VISIBLE,
 };
 
 const EMBEDDED_GAMES_JSON: &str = include_str!("../games.json");
@@ -75,6 +79,14 @@ enum RuntimeState {
     Failed(String),
 }
 
+struct DockSyncShared {
+    rust_hwnd: AtomicIsize,
+    basilisk_hwnd: AtomicIsize,
+    top_bar_px: AtomicI32,
+    docked: AtomicBool,
+    alive: AtomicBool,
+}
+
 struct RunningGame {
     game: GameEntry,
     active_url: String,
@@ -83,7 +95,6 @@ struct RunningGame {
     pre_existing_windows: HashSet<HWND>,
     basilisk_hwnd: Option<HWND>,
     docked: bool,
-    last_rect: (i32, i32, i32, i32),
     launched_at: Instant,
 }
 
@@ -93,6 +104,7 @@ struct ZyngaLauncherApp {
     fv_logo_tex: Option<TextureHandle>,
     server_state: Arc<Mutex<ServerState>>,
     runtime_state: Arc<Mutex<RuntimeState>>,
+    dock_sync: Arc<DockSyncShared>,
     pending_launch: Option<GameEntry>,
     status_msg: Option<(String, bool)>,
     running: Option<RunningGame>,
@@ -122,7 +134,6 @@ impl ZyngaLauncherApp {
             );
         }
 
-        // Check if runtime is already extracted next to exe or in %LOCALAPPDATA%\ZyngaGamesHub\runtime_v1
         let local_rt = base_dir.join("runtime");
         let appdata_rt = appdata_runtime_dir();
 
@@ -136,12 +147,22 @@ impl ZyngaLauncherApp {
             st
         };
 
+        let dock_sync = Arc::new(DockSyncShared {
+            rust_hwnd: AtomicIsize::new(0),
+            basilisk_hwnd: AtomicIsize::new(0),
+            top_bar_px: AtomicI32::new(TOP_BAR_HEIGHT_LOGICAL as i32),
+            docked: AtomicBool::new(true),
+            alive: AtomicBool::new(true),
+        });
+        spawn_dock_tracker_thread(Arc::clone(&dock_sync));
+
         Self {
             base_dir,
             catalog,
             fv_logo_tex,
             server_state,
             runtime_state,
+            dock_sync,
             pending_launch: None,
             status_msg: None,
             running: None,
@@ -173,6 +194,7 @@ user_pref("dom.ipc.plugins.flash.disable-protected-mode", true);
 user_pref("dom.ipc.plugins.asyncdrawing.enabled", false);
 user_pref("general.useragent.override", "{ua}");
 user_pref("toolkit.legacyUserProfileCustomizations.stylesheets", true);
+user_pref("browser.tabs.drawInTitlebar", false);
 user_pref("browser.shell.checkDefaultBrowser", false);
 user_pref("browser.startup.homepage_override.mstone", "ignore");
 user_pref("startup.homepage_welcome_url", "");
@@ -194,7 +216,9 @@ user_pref("toolkit.telemetry.enabled", false);
             .map_err(|e| format!("Failed to write Basilisk user.js: {e}"))?;
 
         let user_chrome_css = r#"@namespace url("http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul");
+#titlebar, #titlebar-content, #titlebar-buttonbox-container, #titlebar-buttonbox,
 #TabsToolbar, #nav-bar, #PersonalToolbar, #toolbar-menubar, #addon-bar, #status-bar {
+    display: none !important;
     visibility: collapse !important;
 }
 "#;
@@ -218,7 +242,6 @@ user_pref("toolkit.telemetry.enabled", false);
 
     fn launch_game(&mut self, game: GameEntry) {
         let Some(runtime_dir) = self.ready_runtime_dir() else {
-            // Queue launch as soon as first-time extraction finishes!
             self.status_msg = Some((
                 format!(
                     "Finishing one-time Basilisk & Flash setup — {} will open automatically...",
@@ -281,6 +304,8 @@ user_pref("toolkit.telemetry.enabled", false);
             Ok(child) => {
                 let spawned_pid = child.id();
                 self.status_msg = None;
+                self.dock_sync.basilisk_hwnd.store(0, Ordering::SeqCst);
+                self.dock_sync.docked.store(true, Ordering::SeqCst);
                 self.running = Some(RunningGame {
                     game,
                     active_url: target_url,
@@ -289,7 +314,6 @@ user_pref("toolkit.telemetry.enabled", false);
                     pre_existing_windows,
                     basilisk_hwnd: None,
                     docked: true,
-                    last_rect: (0, 0, 0, 0),
                     launched_at: Instant::now(),
                 });
             }
@@ -300,13 +324,12 @@ user_pref("toolkit.telemetry.enabled", false);
     }
 
     fn stop_running_game(&mut self) {
+        self.dock_sync.basilisk_hwnd.store(0, Ordering::SeqCst);
         if let Some(mut run) = self.running.take() {
             if let Some(hwnd) = run.basilisk_hwnd {
                 unsafe {
-                    if run.docked {
-                        SetParent(hwnd, 0);
-                    }
                     if IsWindow(hwnd) != 0 {
+                        SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, 0);
                         PostMessageW(hwnd, WM_CLOSE, 0, 0);
                     }
                 }
@@ -323,6 +346,9 @@ user_pref("toolkit.telemetry.enabled", false);
         let Some(rust_hwnd) = self.rust_hwnd else {
             return;
         };
+        let top_px = (TOP_BAR_HEIGHT_LOGICAL * pixels_per_point).round() as i32;
+        self.dock_sync.top_bar_px.store(top_px, Ordering::Relaxed);
+
         let Some(run) = self.running.as_mut() else {
             return;
         };
@@ -349,37 +375,17 @@ user_pref("toolkit.telemetry.enabled", false);
             {
                 run.basilisk_hwnd = Some(found_hwnd);
                 if run.docked {
-                    dock_hwnd_into_parent(found_hwnd, rust_hwnd);
-                    run.last_rect = (0, 0, 0, 0);
+                    attach_owned_popup(found_hwnd, rust_hwnd, top_px);
                 }
-            }
-        }
-
-        if run.docked {
-            if let Some(b_hwnd) = run.basilisk_hwnd {
-                let mut rc = RECT {
-                    left: 0,
-                    top: 0,
-                    right: 0,
-                    bottom: 0,
-                };
-                if unsafe { GetClientRect(rust_hwnd, &mut rc) } != 0 {
-                    let top_px = (TOP_BAR_HEIGHT_LOGICAL * pixels_per_point).round() as i32;
-                    let w = (rc.right - rc.left).max(100);
-                    let h = (rc.bottom - rc.top - top_px).max(100);
-                    let target = (0, top_px, w, h);
-                    if run.last_rect != target {
-                        unsafe {
-                            MoveWindow(b_hwnd, 0, top_px, w, h, 1);
-                        }
-                        run.last_rect = target;
-                    }
-                }
+                self.dock_sync.docked.store(run.docked, Ordering::SeqCst);
+                self.dock_sync
+                    .basilisk_hwnd
+                    .store(found_hwnd, Ordering::SeqCst);
             }
         }
     }
 
-    fn toggle_dock(&mut self) {
+    fn toggle_dock(&mut self, pixels_per_point: f32) {
         let Some(rust_hwnd) = self.rust_hwnd else {
             return;
         };
@@ -391,9 +397,10 @@ user_pref("toolkit.telemetry.enabled", false);
         };
 
         run.docked = !run.docked;
-        run.last_rect = (0, 0, 0, 0);
+        self.dock_sync.docked.store(run.docked, Ordering::SeqCst);
+        let top_px = (TOP_BAR_HEIGHT_LOGICAL * pixels_per_point).round() as i32;
         if run.docked {
-            dock_hwnd_into_parent(b_hwnd, rust_hwnd);
+            attach_owned_popup(b_hwnd, rust_hwnd, top_px);
         } else {
             undock_hwnd(b_hwnd);
         }
@@ -402,6 +409,7 @@ user_pref("toolkit.telemetry.enabled", false);
 
 impl Drop for ZyngaLauncherApp {
     fn drop(&mut self) {
+        self.dock_sync.alive.store(false, Ordering::SeqCst);
         self.stop_running_game();
     }
 }
@@ -417,6 +425,7 @@ impl eframe::App for ZyngaLauncherApp {
                         SetWindowLongPtrW(hwnd, GWL_STYLE, style | (WS_CLIPCHILDREN as isize));
                     }
                     self.rust_hwnd = Some(hwnd);
+                    self.dock_sync.rust_hwnd.store(hwnd, Ordering::SeqCst);
                 }
             }
         }
@@ -429,7 +438,7 @@ impl eframe::App for ZyngaLauncherApp {
 
         if self.running.is_some() {
             self.sync_embedded_window(ctx.pixels_per_point());
-            ctx.request_repaint_after(Duration::from_millis(100));
+            ctx.request_repaint_after(Duration::from_millis(120));
         }
 
         if self.running.is_some() {
@@ -481,7 +490,8 @@ impl ZyngaLauncherApp {
                     }
 
                     ui.add_space(12.0);
-                    ui.colored_label(Color32::from_rgb(66, 214, 92), "●");
+                    draw_status_dot(ui, Color32::from_rgb(66, 214, 92));
+                    ui.add_space(4.0);
                     ui.label(
                         RichText::new(format!("Playing: {game_name}"))
                             .size(14.5)
@@ -583,7 +593,7 @@ impl ZyngaLauncherApp {
             });
 
         if toggle_dock {
-            self.toggle_dock();
+            self.toggle_dock(ctx.pixels_per_point());
         }
         if go_back {
             self.stop_running_game();
@@ -661,7 +671,8 @@ impl ZyngaLauncherApp {
                             .stroke(Stroke::new(1.0_f32, Color32::from_rgb(48, 58, 78)))
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
-                                    ui.colored_label(dot_color, "●");
+                                    draw_status_dot(ui, dot_color);
+                                    ui.add_space(4.0);
                                     ui.label(
                                         RichText::new(status_text)
                                             .size(12.0)
@@ -797,7 +808,7 @@ impl ZyngaLauncherApp {
                                                     .inner_margin(egui::Margin::symmetric(8, 2))
                                                     .show(ui, |ui| {
                                                         ui.label(
-                                                            RichText::new("FEATURED • LIVE SERVER")
+                                                            RichText::new("FEATURED - LIVE SERVER")
                                                                 .size(10.5)
                                                                 .strong()
                                                                 .color(Color32::WHITE),
@@ -805,7 +816,7 @@ impl ZyngaLauncherApp {
                                                     });
                                                 ui.label(
                                                     RichText::new(format!(
-                                                        "{} • {}",
+                                                        "{} - {}",
                                                         featured.genre, featured.year
                                                     ))
                                                     .size(12.0)
@@ -829,7 +840,7 @@ impl ZyngaLauncherApp {
                                             ui.add_space(14.0);
 
                                             let play_btn = egui::Button::new(
-                                                RichText::new("   ▶  PLAY FARMVILLE NOW   ")
+                                                RichText::new("   PLAY FARMVILLE NOW   ")
                                                     .size(15.5)
                                                     .strong()
                                                     .color(Color32::WHITE),
@@ -956,7 +967,7 @@ impl ZyngaLauncherApp {
                                     .color(Color32::WHITE),
                             );
                             ui.label(
-                                RichText::new(format!("{} • {}", game.genre, game.year))
+                                RichText::new(format!("{} - {}", game.genre, game.year))
                                     .size(11.0)
                                     .color(Color32::from_rgb(148, 163, 184)),
                             );
@@ -973,7 +984,7 @@ impl ZyngaLauncherApp {
 
                     if is_playable {
                         let btn = egui::Button::new(
-                            RichText::new("▶  Play in Basilisk")
+                            RichText::new("Play Now")
                                 .size(13.0)
                                 .strong()
                                 .color(Color32::WHITE),
@@ -1004,6 +1015,11 @@ impl ZyngaLauncherApp {
                 });
             });
     }
+}
+
+fn draw_status_dot(ui: &mut egui::Ui, color: Color32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(10.0, 10.0), Sense::hover());
+    ui.painter().circle_filled(rect.center(), 4.5, color);
 }
 
 fn appdata_runtime_dir() -> PathBuf {
@@ -1191,35 +1207,82 @@ fn find_target_mozilla_window(spawned_pid: u32, pre_existing: &HashSet<HWND>) ->
         .map(|(hwnd, _)| hwnd)
 }
 
-fn dock_hwnd_into_parent(child_hwnd: HWND, parent_hwnd: HWND) {
+fn compute_target_screen_rect(parent_hwnd: HWND, top_px: i32) -> Option<(i32, i32, i32, i32)> {
     unsafe {
-        SetParent(child_hwnd, parent_hwnd);
+        let mut rc = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        if GetClientRect(parent_hwnd, &mut rc) == 0 {
+            return None;
+        }
+        let mut pt = POINT { x: 0, y: top_px };
+        if ClientToScreen(parent_hwnd, &mut pt) == 0 {
+            return None;
+        }
+        let w = (rc.right - rc.left).max(100);
+        let h = (rc.bottom - rc.top - top_px).max(100);
+        Some((pt.x, pt.y, w, h))
+    }
+}
+
+/// Docks Basilisk as an owned borderless top-level `WS_POPUP` window (`GWLP_HWNDPARENT = parent_hwnd`)
+/// instead of a cross-process `WS_CHILD`. Keeping Basilisk as a top-level owned popup preserves 100%
+/// native Win32 keyboard activation (`WM_ACTIVATE` / `WM_SETFOCUS` / IME / Flash input) while hiding its
+/// taskbar icon (`WS_EX_TOOLWINDOW`) and keeping it locked directly inside the launcher's viewport.
+fn attach_owned_popup(child_hwnd: HWND, parent_hwnd: HWND, top_px: i32) {
+    unsafe {
+        SetParent(child_hwnd, 0);
+
+        let ex_style = GetWindowLongPtrW(child_hwnd, GWL_EXSTYLE) as u32;
+        let clean_ex = (ex_style
+            & !(WS_EX_APPWINDOW | WS_EX_DLGMODALFRAME | WS_EX_WINDOWEDGE | WS_EX_CLIENTEDGE))
+            | WS_EX_TOOLWINDOW;
+        SetWindowLongPtrW(child_hwnd, GWL_EXSTYLE, clean_ex as isize);
+
         let style = GetWindowLongPtrW(child_hwnd, GWL_STYLE) as u32;
         let stripped = style
-            & !(WS_POPUP
+            & !(WS_CHILD
                 | WS_CAPTION
                 | WS_THICKFRAME
                 | WS_MINIMIZEBOX
                 | WS_MAXIMIZEBOX
-                | WS_SYSMENU);
-        let child_style = stripped | WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN;
-        SetWindowLongPtrW(child_hwnd, GWL_STYLE, child_style as isize);
+                | WS_SYSMENU
+                | WS_BORDER
+                | WS_DLGFRAME);
+        let popup_style = stripped | WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS;
+        SetWindowLongPtrW(child_hwnd, GWL_STYLE, popup_style as isize);
+
+        // Bind owner to Rust window so Z-order & minimize follow automatically
+        SetWindowLongPtrW(child_hwnd, GWLP_HWNDPARENT, parent_hwnd);
+
+        let (sx, sy, w, h) =
+            compute_target_screen_rect(parent_hwnd, top_px).unwrap_or((100, 100, 1024, 700));
         SetWindowPos(
             child_hwnd,
             0,
-            0,
-            TOP_BAR_HEIGHT_LOGICAL as i32,
-            1024,
-            700,
+            sx,
+            sy,
+            w,
+            h,
             SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_NOZORDER,
         );
         ShowWindow(child_hwnd, SW_SHOW);
+        SetForegroundWindow(child_hwnd);
     }
 }
 
 fn undock_hwnd(child_hwnd: HWND) {
     unsafe {
         SetParent(child_hwnd, 0);
+        SetWindowLongPtrW(child_hwnd, GWLP_HWNDPARENT, 0);
+
+        let ex_style = GetWindowLongPtrW(child_hwnd, GWL_EXSTYLE) as u32;
+        let app_ex = (ex_style & !WS_EX_TOOLWINDOW) | WS_EX_APPWINDOW;
+        SetWindowLongPtrW(child_hwnd, GWL_EXSTYLE, app_ex as isize);
+
         let style = (WS_OVERLAPPEDWINDOW | WS_VISIBLE) as isize;
         SetWindowLongPtrW(child_hwnd, GWL_STYLE, style);
         SetWindowPos(
@@ -1234,6 +1297,63 @@ fn undock_hwnd(child_hwnd: HWND) {
         ShowWindow(child_hwnd, SW_RESTORE);
         SetForegroundWindow(child_hwnd);
     }
+}
+
+/// Smoothly tracks the Rust launcher's screen position & size at ~90 Hz even while the user drags
+/// the Windows title bar (when the main GUI thread is inside Win32's modal move/size loop), using
+/// `SWP_NOACTIVATE` so it never steals keyboard focus from Basilisk `<input>` fields or Flash.
+fn spawn_dock_tracker_thread(shared: Arc<DockSyncShared>) {
+    thread::spawn(move || {
+        let mut last_rect = (0, 0, 0, 0);
+        let mut was_hidden = false;
+
+        while shared.alive.load(Ordering::Relaxed) {
+            thread::sleep(Duration::from_millis(12));
+
+            let r_hwnd = shared.rust_hwnd.load(Ordering::Relaxed);
+            let b_hwnd = shared.basilisk_hwnd.load(Ordering::Relaxed);
+            let docked = shared.docked.load(Ordering::Relaxed);
+
+            if r_hwnd == 0 || b_hwnd == 0 || !docked {
+                last_rect = (0, 0, 0, 0);
+                continue;
+            }
+
+            unsafe {
+                if IsWindow(b_hwnd) == 0 || IsWindow(r_hwnd) == 0 {
+                    continue;
+                }
+
+                if IsIconic(r_hwnd) != 0 {
+                    if !was_hidden {
+                        ShowWindow(b_hwnd, SW_HIDE);
+                        was_hidden = true;
+                    }
+                    continue;
+                } else if was_hidden {
+                    ShowWindow(b_hwnd, SW_SHOWNA);
+                    was_hidden = false;
+                    last_rect = (0, 0, 0, 0);
+                }
+
+                let top_px = shared.top_bar_px.load(Ordering::Relaxed);
+                if let Some(target) = compute_target_screen_rect(r_hwnd, top_px) {
+                    if target != last_rect {
+                        SetWindowPos(
+                            b_hwnd,
+                            0,
+                            target.0,
+                            target.1,
+                            target.2,
+                            target.3,
+                            SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+                        );
+                        last_rect = target;
+                    }
+                }
+            }
+        }
+    });
 }
 
 fn main() -> eframe::Result<()> {

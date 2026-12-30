@@ -88,7 +88,8 @@ def _launcher_available() -> bool:
 
 @app.context_processor
 def inject_launcher_status():
-    return {"launcher_available": _launcher_available()}
+    in_launcher = "ZyngaGamesLauncher" in request.headers.get("User-Agent", "")
+    return {"launcher_available": _launcher_available() and not in_launcher}
 
 @app.route("/download/ZyngaGamesLauncher.exe", methods=['GET'])
 def download_launcher():
