@@ -1811,11 +1811,14 @@ fn clear_saved_session() {
 }
 
 fn build_http_agent() -> ureq::Agent {
-    ureq::AgentBuilder::new()
+    let mut builder = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(4))
         .timeout(Duration::from_secs(15))
-        .user_agent(LAUNCHER_USER_AGENT)
-        .build()
+        .user_agent(LAUNCHER_USER_AGENT);
+    if let Ok(tls) = native_tls::TlsConnector::new() {
+        builder = builder.tls_connector(Arc::new(tls));
+    }
+    builder.build()
 }
 
 fn pick_reachable_base(
@@ -2098,10 +2101,7 @@ fn spawn_health_check(
     ctx: egui::Context,
 ) {
     thread::spawn(move || {
-        let agent = ureq::AgentBuilder::new()
-            .timeout(Duration::from_secs(6))
-            .user_agent(LAUNCHER_USER_AGENT)
-            .build();
+        let agent = build_http_agent();
 
         let check = |base: &str| -> bool {
             let trimmed = base.trim().trim_end_matches('/');
