@@ -1812,28 +1812,35 @@ fn clear_saved_session() {
 
 fn build_http_agent() -> ureq::Agent {
     ureq::AgentBuilder::new()
-        .timeout(Duration::from_secs(12))
+        .timeout_connect(Duration::from_secs(4))
+        .timeout(Duration::from_secs(15))
         .user_agent(LAUNCHER_USER_AGENT)
         .build()
 }
 
-fn pick_reachable_base(agent: &ureq::Agent, remote: &str, local: &str) -> Option<String> {
+fn pick_reachable_base(
+    agent: &ureq::Agent,
+    remote: &str,
+    local: &str,
+) -> Result<String, String> {
+    let mut last_err = String::from("No server URL configured.");
     for candidate in [local, remote] {
         let base = candidate.trim().trim_end_matches('/');
         if base.is_empty() {
             continue;
         }
         let health_url = format!("{base}/health");
-        if agent
+        match agent
             .get(&health_url)
+            .set("ngrok-skip-browser-warning", "true")
             .call()
-            .map(|r| r.status() == 200)
-            .unwrap_or(false)
         {
-            return Some(base.to_string());
+            Ok(r) if r.status() == 200 => return Ok(base.to_string()),
+            Ok(r) => last_err = format!("{base} returned HTTP {}", r.status()),
+            Err(e) => last_err = format!("{base}: {e}"),
         }
     }
-    None
+    Err(last_err)
 }
 
 fn spawn_session_refresh(
@@ -1845,10 +1852,14 @@ fn spawn_session_refresh(
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
         let agent = build_http_agent();
-        if let Some(base) = pick_reachable_base(&agent, &remote, &local) {
+        if let Ok(base) = pick_reachable_base(&agent, &remote, &local) {
             let url = format!("{base}/api/session");
             let payload = serde_json::json!({ "token": token });
-            match agent.post(&url).send_json(payload) {
+            match agent
+                .post(&url)
+                .set("ngrok-skip-browser-warning", "true")
+                .send_json(payload)
+            {
                 Ok(resp) => {
                     if let Ok(v) = resp.into_json::<serde_json::Value>() {
                         if v.get("ok").and_then(|b| b.as_bool()) == Some(true) {
@@ -1884,18 +1895,25 @@ fn spawn_auth_post(
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
         let agent = build_http_agent();
-        let Some(base) = pick_reachable_base(&agent, &remote, &local) else {
-            let _ = tx.send(AuthActionResult::Error {
-                msg: "Hub server is currently offline. Please try again when the server is running.".to_string(),
-                needs_verification: false,
-                email: String::new(),
-            });
-            ctx.request_repaint();
-            return;
+        let base = match pick_reachable_base(&agent, &remote, &local) {
+            Ok(b) => b,
+            Err(reason) => {
+                let _ = tx.send(AuthActionResult::Error {
+                    msg: format!("Hub server is currently unreachable ({reason})."),
+                    needs_verification: false,
+                    email: String::new(),
+                });
+                ctx.request_repaint();
+                return;
+            }
         };
 
         let url = format!("{base}{endpoint}");
-        let res = match agent.post(&url).send_json(payload) {
+        let res = match agent
+            .post(&url)
+            .set("ngrok-skip-browser-warning", "true")
+            .send_json(payload)
+        {
             Ok(resp) => parse_auth_json(resp),
             Err(ureq::Error::Status(_, resp)) => parse_auth_json(resp),
             Err(e) => AuthActionResult::Error {
@@ -2093,6 +2111,7 @@ fn spawn_health_check(
             let url = format!("{trimmed}/health");
             agent
                 .get(&url)
+                .set("ngrok-skip-browser-warning", "true")
                 .call()
                 .map(|r| r.status() == 200)
                 .unwrap_or(false)
