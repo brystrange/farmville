@@ -832,7 +832,13 @@ def stub_masterysign_items():
 
 @app.route("/report_exception.php", methods=['POST'])
 def report_exception():
-    print("[!] Exception:", request.data.decode("utf-8"))
+    raw_data = request.form.get("data", "")
+    if raw_data:
+        try:
+            err_obj = json.loads(raw_data)
+            print(f"[!] Flash Exception: {err_obj.get('errorType')}: {err_obj.get('errorMessage')}")
+        except Exception:
+            print("[!] Flash Exception:", raw_data[:300])
     return "{}"
 
 @app.route("/record_stats.php", methods=['POST'])

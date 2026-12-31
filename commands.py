@@ -6,6 +6,7 @@ from engine import timestamp_now
 import engine
 from items import get_item_by_name
 from game_settings import level_to_xp, get_farming_int
+import game_settings
 import storage
 import quests
 import avatar
@@ -74,6 +75,17 @@ def init_user(UID: str) -> dict:
     user_info["is_new"] = False
     user_info["firstDay"] = first_day
     user_info["worldSummaryData"]["farm"]["lastLoaded"] = ts_now
+    # client ref.: src/Managers/WorldManager.as (onUserInit / setWorldUnlocked), src/Display/HUD/HUD.as (showTravelNameDisplay)
+    # Pre-populating unlockedWorldTypes with all expansion world IDs prevents TExpansionWorldAccess.onComplete ->
+    # WorldManager.setWorldUnlocked from calling Global.hud.showTravelNameDisplay() during postInit before
+    # HUD.m_basicNameDisplay is instantiated (which otherwise throws Error #1009 and halts TransactionManager!).
+    exp_list = (game_settings._cached_game_settings or {}).get("settings", {}).get("expansions", {}).get("expansion", [])
+    all_exp_names = [e["@name"] for e in exp_list if isinstance(e, dict) and "@name" in e]
+    existing_unlocked = user_info.get("unlockedWorldTypes") if isinstance(user_info.get("unlockedWorldTypes"), list) else []
+    merged_unlocked = list(dict.fromkeys(list(existing_unlocked) + all_exp_names))
+    user_info["unlockedWorldTypes"] = merged_unlocked
+    if not isinstance(user_info.get("unlockedWorldContentLicenses"), dict):
+        user_info["unlockedWorldContentLicenses"] = {}
     # A fresh session also resets the FC Slot Machine's free spins, exactly as the client's own
     # (never-saved) FeatureOptionsManager count does - see _fc_slot_machine_free_spins.
     _fc_slot_machine_free_spins.pop(UID, None)
@@ -842,12 +854,15 @@ def get_motd(UID: str, motd_seen_flag: str) -> dict:
 
     # MOTD bodies were server-authored campaign content (icon/text/title/buttonText are localization
     # keys picked per campaign) and none of it was recovered, so there is no MOTD to hand back for any
-    # flag. Every caller's onGetMOTD is null-safe (`if(Boolean(motdData) && motdData.hasOwnProperty(
-    # "motdSeenFlag"))` in MOTDMapTrigger/MotdOnCustomInit/FeatureQueuedIcon/..., `if(result)` in
-    # SuperPlotManager/MessageBoardManager), so a null motdData is the clean "no MOTD for this flag":
-    # the trigger stays detached and nothing pops. Inventing one instead put an untranslated popup
-    # ("motd_default_message", straight through ZLocUtils.t_pk) in front of the player every time.
-    # Answering with the motdData key still present keeps TGetMOTD off its error branches.
+    # flag. Most callers' onGetMOTD check `if(Boolean(motdData) && motdData.hasOwnProperty("motdSeenFlag"))`,
+    # while SuperPlotManager/MessageBoardManager check `if(motdData != null)`. HOWEVER,
+    # ItemMembershipManager.onGetMOTD (triggered at Level 5+ for MOTD_ITEM_MEMBERSHIP_*) immediately
+    # evaluates `s_MOTDs[key] == motdData["motdSeenFlag"]` WITH NO NULL CHECK - throwing Error #1009 on null
+    # and wedging TransactionManager.m_batchedAmfCalls so no subsequent farm actions ever save!
+    # Returning an empty dict `{}` for MOTD_ITEM_MEMBERSHIP_* avoids Error #1009 (`{}["motdSeenFlag"]` is
+    # undefined != s_MOTDs[key], leaving s_MOTDs[key] as a String so conditionallyOnboard skips it cleanly).
+    if isinstance(motd_seen_flag, str) and motd_seen_flag.startswith("MOTD_ITEM_MEMBERSHIP"):
+        return {"motdData": {}}
     return {"motdData": None}
 
 # client ref.: src/Widgets/Windows/ScratchCardWindow.as (loadItemIconWithScratchData, grantUserReward's
