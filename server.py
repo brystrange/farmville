@@ -1317,6 +1317,17 @@ def _flashservices_gateway_impl():
             response["data"] = social.get_ineligible_gift_recipients(UID)
             resps.append(response)
 
+        elif reqq.functionName == 'UserService.getAskItemFriends':
+            params_list = reqq.get('params') or []
+            tabs = params_list[3] if len(params_list) > 3 and isinstance(params_list[3], list) else ["SingleParts", "TripleParts"]
+            ask_friends = social.get_r2_ask_friends(UID)
+            response["data"] = {str(t): ask_friends for t in tabs}
+            resps.append(response)
+
+        elif reqq.functionName == 'FBRequestService.sendAskItemsRequest':
+            response["data"] = {"success": True}
+            resps.append(response)
+
         elif reqq.functionName == 'UserService.incrementActionCount':
             action = reqq['params'][0]
             commands.increment_action_count(UID, action)

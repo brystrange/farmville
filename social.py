@@ -308,6 +308,29 @@ def get_r2_free_gift_friends(uid: str) -> dict:
     }
 
 
+def get_r2_ask_friends(uid: str) -> list[dict]:
+    """Return all added friends formatted for UserService.getAskItemFriends (MFSAskMats)."""
+    from player import profile_pic
+    friends = []
+    for nb in get_neighbors_for_user(uid):
+        other_uid = nb["uid"]
+        name = nb.get("name") or "Farmer"
+        pic = profile_pic(other_uid)
+        friends.append({
+            "uid": other_uid,
+            "zid": other_uid,
+            "name": name,
+            "first_name": name,
+            "last_name": "",
+            "pic_square": pic,
+            "pic_big": pic,
+            "level": nb.get("level", 1),
+            "is_app_user": True,
+            "valid": True,
+        })
+    return friends
+
+
 def get_ineligible_gift_recipients(uid: str) -> list[str]:
     """Return friend UIDs that already received a gift today."""
     return [nb["uid"] for nb in get_neighbors_for_user(uid) if nb.get("gifted_today")]
