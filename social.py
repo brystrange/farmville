@@ -221,6 +221,11 @@ def list_friend_data(uid: str) -> dict:
     }
 
 
+def _short_flash_name(raw_name: str | None) -> str:
+    s = str(raw_name or "Farmer").strip() or "Farmer"
+    return s if len(s) <= 10 else (s[:8] + "..")
+
+
 def get_r2_flash_neighbors(uid: str) -> dict:
     """Populate FriendListService.getFriendsForR2FlashNeighborFlow for the in-game Add Neighbors dialog."""
     from player import profile_pic
@@ -228,7 +233,7 @@ def get_r2_flash_neighbors(uid: str) -> dict:
 
     def _fmt(entry: dict) -> dict:
         other_uid = entry["uid"]
-        name = entry.get("name") or "Farmer"
+        name = _short_flash_name(entry.get("name"))
         pic = profile_pic(other_uid)
         return {
             "uid": other_uid,
@@ -283,7 +288,7 @@ def get_r2_free_gift_friends(uid: str) -> dict:
         if nb.get("gifted_today"):
             continue
         other_uid = nb["uid"]
-        name = nb.get("name") or "Farmer"
+        name = _short_flash_name(nb.get("name"))
         pic = profile_pic(other_uid)
         eligible.append({
             "uid": other_uid,
@@ -314,7 +319,7 @@ def get_r2_ask_friends(uid: str) -> list[dict]:
     friends = []
     for nb in get_neighbors_for_user(uid):
         other_uid = nb["uid"]
-        name = nb.get("name") or "Farmer"
+        name = _short_flash_name(nb.get("name"))
         pic = profile_pic(other_uid)
         friends.append({
             "uid": other_uid,
