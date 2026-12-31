@@ -404,7 +404,7 @@ impl ClassicHubApp {
                 }
             };
             let img = match image::load_from_memory(&raw) {
-                Ok(i) => i.thumbnail(128, 128),
+                Ok(i) => i.resize_to_fill(40, 40, image::imageops::FilterType::Lanczos3),
                 Err(e) => {
                     let _ = tx.send(Err(format!("Invalid image: {e}")));
                     ctx.request_repaint();

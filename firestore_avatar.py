@@ -28,7 +28,7 @@ def _normalize_image(raw_bytes: bytes, content_type: str) -> tuple[bytes, str]:
         from PIL import Image
         im = Image.open(io.BytesIO(raw_bytes))
         im = im.convert("RGBA")
-        im.thumbnail((128, 128))
+        im.thumbnail((40, 40))
         out = io.BytesIO()
         im.save(out, format="PNG", optimize=True)
         return out.getvalue(), "image/png"
