@@ -256,12 +256,15 @@ def social_network_friends(UID: str) -> list:
 def save_session(UID: str) -> None:
     file = f"{UID}.save.json"
     print(f" * Saving village at {file}... ", end='')
-    # Must be a deep copy, otherwise we'll be modifying the in-memory object that is in use to check the temporary IDs.
-    village = copy.deepcopy(session(UID))
-    # Clean save file tempIds
-    for obj in village["world"]["objectsArray"]:
-        if "tempId" in obj:
-            del obj["tempId"]
+    src = session(UID)
+    # Shallow-copy outer dicts and strip transient tempIds without deep-copying every object.
+    village = dict(src)
+    world = dict(src["world"])
+    world["objectsArray"] = [
+        {k: v for k, v in obj.items() if k != "tempId"} if "tempId" in obj else obj
+        for obj in src["world"]["objectsArray"]
+    ]
+    village["world"] = world
     # Save. Written to a temporary file first and moved into place: opening the real save with 'w'
     # truncates it before json.dump runs, so anything json cannot serialize (e.g. a pyamf.Undefined
     # that came straight off the wire) used to leave a half-written, unloadable save behind.

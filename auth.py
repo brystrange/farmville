@@ -420,8 +420,10 @@ def set_account_status(uid: str, action: str, reason: str = "", suspend_hours: i
 
 def adjust_player_currency(uid: str, gold_delta: int = 0, cash_delta: int = 0) -> tuple[bool, str]:
     """Add or subtract coins (gold) and FV Cash (cash) for a player and save immediately."""
-    load_saves()
     save = get_save_session(uid)
+    if save is None:
+        load_saves()
+        save = get_save_session(uid)
     if save is None:
         return False, "Player farm save not found."
 
@@ -437,7 +439,8 @@ def adjust_player_currency(uid: str, gold_delta: int = 0, cash_delta: int = 0) -
 
 def list_users_paginated(query: str = "", page: int = 1, per_page: int = 10) -> dict:
     """Return searchable, paginated user list combining accounts.json and farm saves."""
-    load_saves()
+    if not all_saves_uids():
+        load_saves()
     q = (query or "").strip().lower()
     now = int(time.time())
 
@@ -547,7 +550,8 @@ def verify_launcher_token(token: str) -> str | None:
 
 def get_account_summary_by_uid(uid: str) -> dict | None:
     """Return user summary dict for the launcher UI."""
-    load_saves()
+    if get_save_session(uid) is None:
+        load_saves()
     with _auth_lock:
         accounts = _load_accounts()
         for email, acc in accounts.items():
