@@ -98,7 +98,13 @@ def init_user(UID: str) -> dict:
     data["firstDay"] = first_day
     # Same deal for energy: Player.loadObject only picks up energyMax out of userInfo.player, so without
     # this mirror Global.player.energy ends up undefined (0) no matter what the save says.
-    data["energy"] = user_info["player"]["energy"]
+    # Also ensure energy is at least energyMax on login/restart so fuel never stays depleted.
+    cur_energy = int(user_info["player"].get("energy") or 0)
+    max_energy = int(user_info["player"].get("energyMax") or 50)
+    if cur_energy < max_energy:
+        user_info["player"]["energy"] = max_energy
+        cur_energy = max_energy
+    data["energy"] = cur_energy
     # client ref.: src/Transactions/TInitUser.as (setUnparsedFriendData), src/Managers/FriendManager.as
     # Two separate things, both required: the top-level compressed blob carries each neighbour's metadata,
     # while userInfo.player.neighbors is the plain uid list that flags which of them are actual neighbours.
@@ -495,7 +501,12 @@ def world_perform_action(UID: str, actionName: str, m_save: dict, params: list) 
         storage_group_id = params[0]["storageId"]
         count = params[0]["itemCount"]
         storage.consume_by_name(save, item_name, count, storage_group_id)
-        quests.record_action(save, "useItemByCode", get_item_by_name(item_name)["code"], count)
+        item_data = get_item_by_name(item_name)
+        if item_data:
+            if item_data.get("type") == "fuel":
+                fuel_gain = int(item_data.get("count") or 1) * int(count or 1)
+                save["userInfo"]["player"]["energy"] = int(save["userInfo"]["player"].get("energy") or 0) + fuel_gain
+            quests.record_action(save, "useItemByCode", item_data["code"], count)
 
     elif actionName == 'neighborAct':
         # client ref.: src/Transactions/NeighborActions/TBaseNeighborAction.as (perform)
