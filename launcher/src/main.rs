@@ -423,16 +423,22 @@ impl ClassicHubApp {
                 "content_type": "image/png"
             });
             let agent = build_http_agent();
-            for base in [remote, local] {
-                if base.is_empty() {
-                    continue;
+            let base = match pick_reachable_base(&agent, &remote, &local) {
+                Ok(b) => b,
+                Err(e) => {
+                    let _ = tx.send(Err(e));
+                    ctx.request_repaint();
+                    return;
                 }
-                let url = format!("{}/api/avatar", base.trim_end_matches('/'));
-                if let Ok(resp) = agent
-                    .post(&url)
-                    .set("Authorization", &format!("Bearer {token}"))
-                    .send_json(payload.clone())
-                {
+            };
+            let url = format!("{}/api/avatar", base.trim_end_matches('/'));
+            match agent
+                .post(&url)
+                .set("Authorization", &format!("Bearer {token}"))
+                .set("ngrok-skip-browser-warning", "true")
+                .send_json(payload)
+            {
+                Ok(resp) => {
                     if let Ok(val) = resp.into_json::<serde_json::Value>() {
                         if val.get("ok").and_then(|v| v.as_bool()) == Some(true) {
                             let av = val.get("avatar_url").and_then(|v| v.as_str()).unwrap_or("").to_string();
@@ -445,9 +451,20 @@ impl ClassicHubApp {
                         ctx.request_repaint();
                         return;
                     }
+                    let _ = tx.send(Err("Invalid server response.".to_string()));
+                }
+                Err(ureq::Error::Status(code, resp)) => {
+                    let msg = resp
+                        .into_json::<serde_json::Value>()
+                        .ok()
+                        .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(|s| s.to_string()))
+                        .unwrap_or_else(|| format!("Upload failed (HTTP {code})."));
+                    let _ = tx.send(Err(msg));
+                }
+                Err(e) => {
+                    let _ = tx.send(Err(format!("Upload failed: {e}")));
                 }
             }
-            let _ = tx.send(Err("Server unreachable.".to_string()));
             ctx.request_repaint();
         });
     }

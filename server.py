@@ -67,7 +67,7 @@ import social
 from engine import timestamp_now
 from version import version_name
 from bundle import BASE_DIR, ASSETS_DIR, EMBEDS_DIR, ASSETHASH_DIR, PATCHED_ASSETS_DIR, TEMPLATES_DIR, XML_DIR, DOWNLOADS_DIR, UNHANDLED_LOG
-from player import save_session
+from player import save_session, session as player_session
 
 BIND_HOST = _args.host
 BIND_PORT = _args.port
@@ -668,7 +668,7 @@ def api_upload_avatar():
         return jsonify({"ok": False, "error": msg}), 400
 
     avatar_url = f"/api/avatar/{uid}?v={ver}"
-    save = player.session(uid)
+    save = player_session(uid)
     if save:
         save.setdefault("userInfo", {}).setdefault("attr", {})["profilePic"] = avatar_url
         save_session(uid)
