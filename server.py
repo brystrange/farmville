@@ -62,6 +62,7 @@ import pyamf
 import commands
 import auth
 import mailer
+import social
 from engine import timestamp_now
 from version import version_name
 from bundle import BASE_DIR, ASSETS_DIR, EMBEDS_DIR, ASSETHASH_DIR, PATCHED_ASSETS_DIR, TEMPLATES_DIR, XML_DIR, DOWNLOADS_DIR, UNHANDLED_LOG
@@ -490,6 +491,76 @@ def api_my_xp():
     if not uid or uid not in all_saves_uids():
         return jsonify({"ok": False}), 401
     return jsonify({"ok": True, "xp": save_info(uid)["xp"]})
+
+@app.route("/api/social/state", methods=['GET'])
+def api_social_state():
+    uid = session.get("UID")
+    if not uid or uid not in all_saves_uids():
+        return jsonify({"ok": False, "error": "Not logged in."}), 401
+    reqs = social.list_requests_for_user(uid)
+    return jsonify({
+        "ok": True,
+        "incoming": reqs["incoming"],
+        "outgoing": reqs["outgoing"],
+        "unread_count": reqs["unread_count"],
+        "neighbors": social.get_neighbors_for_user(uid),
+        "catalog": social.get_giftable_catalog(),
+    })
+
+@app.route("/api/social/request", methods=['POST'])
+def api_social_request():
+    uid = session.get("UID")
+    if not uid or uid not in all_saves_uids():
+        return jsonify({"ok": False, "error": "Not logged in."}), 401
+    data = request.get_json(silent=True) or {}
+    ok, res = social.create_help_request(
+        from_uid=uid,
+        item_name=data.get("item_name"),
+        item_code=data.get("item_code"),
+        to_uids=data.get("to_uids") or [],
+        message=data.get("message") or "",
+    )
+    if not ok:
+        return jsonify({"ok": False, "error": res}), 400
+    return jsonify({"ok": True, "request": res})
+
+@app.route("/api/social/fulfill", methods=['POST'])
+def api_social_fulfill():
+    uid = session.get("UID")
+    if not uid or uid not in all_saves_uids():
+        return jsonify({"ok": False, "error": "Not logged in."}), 401
+    data = request.get_json(silent=True) or {}
+    ok, msg = social.fulfill_help_request(uid, str(data.get("request_id") or ""))
+    if not ok:
+        return jsonify({"ok": False, "error": msg}), 400
+    return jsonify({"ok": True, "message": msg})
+
+@app.route("/api/social/dismiss", methods=['POST'])
+def api_social_dismiss():
+    uid = session.get("UID")
+    if not uid or uid not in all_saves_uids():
+        return jsonify({"ok": False, "error": "Not logged in."}), 401
+    data = request.get_json(silent=True) or {}
+    ok, msg = social.dismiss_help_request(uid, str(data.get("request_id") or ""))
+    if not ok:
+        return jsonify({"ok": False, "error": msg}), 400
+    return jsonify({"ok": True, "message": msg})
+
+@app.route("/api/social/send-gift", methods=['POST'])
+def api_social_send_gift():
+    uid = session.get("UID")
+    if not uid or uid not in all_saves_uids():
+        return jsonify({"ok": False, "error": "Not logged in."}), 401
+    data = request.get_json(silent=True) or {}
+    ok, msg = social.send_direct_gift(
+        sender_uid=uid,
+        to_uid=str(data.get("to_uid") or ""),
+        item_name=data.get("item_name"),
+        item_code=data.get("item_code"),
+    )
+    if not ok:
+        return jsonify({"ok": False, "error": msg}), 400
+    return jsonify({"ok": True, "message": msg})
 
 # Desktop Launcher JSON API & Handoff
 
@@ -1255,7 +1326,27 @@ def _flashservices_gateway_impl():
         # response without data is the case onComplete already treats as "no feed to post" (it only logs a stat).
         # recordQuestItemRequest (TRecordQuestItemRequest.as) follows a published post, so it can never be sent
         # here; it is acknowledged for completeness.
-        elif reqq.functionName in ('FarmQuestService.askForQuestItem', 'FarmQuestService.recordQuestItemRequest'):
+        elif reqq.functionName == 'FarmQuestService.askForQuestItem':
+            params_list = reqq.get('params') or []
+            item_code = str(params_list[1]) if len(params_list) > 1 and params_list[1] else None
+            quest_name = str(params_list[0]) if len(params_list) > 0 and params_list[0] else ""
+            social.create_help_request(
+                from_uid=UID,
+                item_code=item_code,
+                message=f"Help needed for quest: {quest_name}" if quest_name else "",
+            )
+            resps.append(response)
+
+        elif reqq.functionName == 'FarmQuestService.recordQuestItemRequest':
+            resps.append(response)
+
+        elif reqq.functionName == 'FarmExpressZMCService.sendGiftsFromFlash':
+            params_list = reqq.get('params') or []
+            gift_code = str(params_list[0]) if len(params_list) > 0 and params_list[0] else ""
+            recipient_ids = params_list[1] if len(params_list) > 1 and isinstance(params_list[1], list) else []
+            for to_uid in recipient_ids:
+                social.send_direct_gift(UID, str(to_uid), item_code=gift_code)
+            response["data"] = {"success": True}
             resps.append(response)
 
         elif reqq.functionName == 'FarmQuestService.incrementGenericFarmTask':

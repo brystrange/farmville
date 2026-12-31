@@ -2709,9 +2709,55 @@
                 }
             }
 
+            function _extractSocialItem(rawData, message, title) {
+                var text = [rawData || "", message || "", title || ""].join(" ");
+                var mCode = text.match(/(?:itemCode|item_code|code|giftCode)=([A-Za-z0-9_]+)/i);
+                var mName = text.match(/(?:itemName|item_name|item)=([A-Za-z0-9_]+)/i);
+                return {
+                    item_code: mCode ? mCode[1] : null,
+                    item_name: mName ? mName[1] : null,
+                    message: (title && message) ? (title + ": " + message) : (message || title || "")
+                };
+            }
+
+            function showFeedDialog(feedData, p2, p3, callback) {
+                try {
+                    var info = typeof feedData === "object" && feedData ? feedData : {};
+                    var parsed = _extractSocialItem(info.link || "", info.description || info.user_message || "", info.name || "");
+                    fetch("/api/social/request", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify(parsed)
+                    }).then(function () { if (window.refreshSocialState) window.refreshSocialState(); });
+                } catch (e) {}
+                if (typeof callback === "function") {
+                    try { callback({ post_id: "local_feed" }); } catch (e) {}
+                }
+            }
+
             FarmNS.Request2Manager = {
                 shareFarmstamaticPhoto: function (imagePath, message) {
                     console.log("FarmNS.Request2Manager.shareFarmstamaticPhoto:", imagePath, message)
+                },
+                sendRequestsFromFlash: function (data, message, title, recipientIds, source) {
+                    try {
+                        var parsed = _extractSocialItem(data, message, title);
+                        parsed.to_uids = Array.isArray(recipientIds) ? recipientIds : [];
+                        fetch("/api/social/request", {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify(parsed)
+                        }).then(function () { if (window.refreshSocialState) window.refreshSocialState(); });
+                    } catch (e) {}
+                    try {
+                        var fl = FarmNS.getFlash();
+                        if (fl && typeof fl.fbresponseHandler === "function") {
+                            fl.fbresponseHandler({ request: "local_req_" + Date.now(), to: recipientIds || [] });
+                        }
+                    } catch (e) {}
+                },
+                shareAsFbLink: function (feedData) {
+                    showFeedDialog(feedData);
                 }
             }
 
@@ -2805,7 +2851,7 @@
                 <!-- SESSION HEADER -->
                 <div id="header" style="width: 850px; margin-top: 50px;">
                     <div id="session" style="float: right; font-size: 14px;">
-                        <p style="display:inline">Welcome <b>{{save_info.name}}</b>! <span id="header-xp">{{save_info.xp}}</span> xp (<a href="/logout">Log Out</a>{% if is_moderator %} | <a href="/mod">Mod Panel</a>{% endif %})</p>
+                        <p style="display:inline">Welcome <b>{{save_info.name}}</b>! <span id="header-xp">{{save_info.xp}}</span> xp (<a href="#" onclick="openSocialModal('requests'); return false;">Requests <span id="header-req-count" style="font-weight:bold;color:#3b5998;">(0)</span></a> | <a href="#" onclick="openSocialModal('gift'); return false;">Send Gift</a> | <a href="/logout">Log Out</a>{% if is_moderator %} | <a href="/mod">Mod Panel</a>{% endif %})</p>
                         <script>
                             setInterval(function () {
                                 var xhr = new XMLHttpRequest();
@@ -2830,7 +2876,7 @@
                 <!-- GAME BAR -->
                 <div style="overflow-x:hidden;overflow-y:hidden;width:1018px;height:40px;background-image:url(/img/game_bar/ecb8d4257f9af29b38f1a10c4ccb322c4ebb2e8c.png);background-color: transparent; background-position: 324px 20px; background-repeat: no-repeat; margin: 0px; padding: 0px; ">
                     <div style="position:relative;float:left;height:40px;background-image:url(/img/game_bar/ecb8d4257f9af29b38f1a10c4ccb322c4ebb2e8c.png);background-color: transparent; background-position: 0px 20px; background-repeat: no-repeat; border-width: 0px; border-style: none; margin: 0px; padding: 0px 0px 0px 5px; border-color: white; ">
-                    <a href="#" title="Free Gifts" style="color:rgb(59, 89, 152);cursor:pointer;width:91px;background-image:url(/img/game_bar/c7ae80613dbb3a1aa848ddf6fb3baea29c233ec6.png);background-color: transparent; text-decoration:none;float:left;height:27px;margin: 11px 0px 0px 4px; " target="_blank"></a>
+                    <a href="#" onclick="openSocialModal('gift'); return false;" title="Free Gifts" style="color:rgb(59, 89, 152);cursor:pointer;width:91px;background-image:url(/img/game_bar/c7ae80613dbb3a1aa848ddf6fb3baea29c233ec6.png);background-color: transparent; text-decoration:none;float:left;height:27px;margin: 11px 0px 0px 4px; "></a>
                     <a href="#" title="Play" style="color:rgb(59, 89, 152);cursor:pointer;width:36px;background-image:url(/img/game_bar/8bba081e4b32e771144af4a7404209007dff7756.png);background-color: transparent; text-decoration:none;float:left;height:27px;background-position: 0px -27px; margin: 11px 0px 0px 4px;" target="_blank"></a>
                     <a href="#" title="Add Neighbors" onclick="document.getElementById('flashapp').popR2AddNeighbor('open')" style="color:rgb(59, 89, 152);cursor:pointer;width:99px;background-image:url(/img/game_bar/c82d6a5be3328edc136a4f5f2ba7f3ed6228f7b4.png);background-color: transparent; text-decoration:none;float:left;height:27px;margin: 11px 0px 0px 4px; "></a>
                     <a href="#" target="_blank" title="Add Farm Coins &amp; Cash" style="color:rgb(59, 89, 152);cursor:pointer;width:278px;background-image:url(/img/game_bar/15509e6078e7b7da47c0cd1bf5c643bd9b2ddb64.png);background-color: transparent; text-decoration:none;float:left;height:27px;margin: 11px 0px 0px 4px; ">
@@ -2854,10 +2900,10 @@
                                 <img src="/img/game_bar/2d9375ecade3323f674d30aa2060f304ff36456a.png" style="width:0px;border-width: 0px; border-style: none; border-color: white; ">
                             </a>
                         </div>
-                        <div style="cursor:pointer;height:35px;position:relative;float:right;width:26px;display:block;margin: -2px 5px 0px 0px; padding: 0px; ">
+                        <div onclick="openSocialModal('requests')" title="Friend Requests &amp; Help Mailbox" style="cursor:pointer;height:35px;position:relative;float:right;width:26px;display:block;margin: -2px 5px 0px 0px; padding: 0px; ">
                             <div style="background-image:url(data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABoAAAAcCAYAAAB/E6/TAAADG0lEQVRIx7WW2S/jURTH+0/Yd2pLJP4DGSQ88+BZ4g+YFzx79MCDRLzMi4cRmQnpvndUR2u6UdReSy1BrCU0DJ3v3HNMG0tXTJOPqv5yPvece+65JJI0Xm63+7Narf4jl8thtVq9kv/xmp2dbSOJ0+mEy+WCUqmExWLxf7hEo9Gw5Pj4mFleXoZCocDExMT7ZJ7q6h5BQIA0kAs+pSxxVVXJBUgH93Pak0p+VVS0CxClsjImjsQEk4ps5eVyAV5iT4ZY1AsSl9AqlU7+lErxFqaek0TU1BSylJYiLmVlUSYTYOvq6okrmZ6e9puam2EuKYnJjzTQDww8iPNW+EoyMzMjo0Nob2mBobgYxndgIgYHodfrQ+LsFUUlXq/3C0m2t7fhbGuDrrAwZfRFRTHxjY9DHHKWicwKJGaz+UGMEj7lhKqhAeqCgrhoUkTZ1/cYT6WiUfVbQgOS/rCwsIDb21tMtbZCkZfHKPPz34xfZLO0tAQxHzm+hH7Q3BIpwmg0wtHbC1lublrIxaKeom1shMVk4sFrt9s5KxadnZ3h6uoKNDTpS+vICBS1tRjLyYnJeALM/f1QiRg6nQ6rq6vY29vjrKKicDiM+/t77O/v80NqsQpTdze+ZWXh+1Oys2OiqK+H8d+e0DUSCARYEld0d3eH6+treDyex2tAJsNYTQ1GMzPjYhwa4mepqdbX16OCpCJqipubG+zs7EB0JWen7+zE14yMKCMCdUcHdKJMFEMckVeClEShUIgzo+/EYea9o9KM1dVhVNw9puFhFogr/VmZ3iyiJrm8vMTu7i7dprDZbHA6HFwmat9EgrRFp6en2NjYgM/nY0iwuLjIbG1tvV8UDAZ5n6hNKSD9r3BycsLvh4eHPLJIRmL6PW0RSajNV1ZWWEAZXVxc8HMR0dHREQ4ODjiQ3+/H3NwcC2lhKYkoCJWHSnV+fh7do3giWlAk4NraGncfVYD2NKaIykRngAT0+WUzpCIiSECVmJ+f53j0mUVarZZXsrm5yRnQ/sTqulRFEWjPIk1DM1RC48ZgMPCZoEn+0fA4Exn9BW/8y0YOrTiKAAAAAElFTkSuQmCC);bottom:1px;height:30px;overflow-x:hidden;overflow-y:hidden;position:absolute;width:26px;background-repeat: no-repeat; margin: 0px; padding: 0px; ">
                                 <!-- Notifications -->
-                                <div style="color:white;font-size:11px;font-weight:normal;left:3px;position:absolute;right:4px;text-align:center;top:4px;width:20px;display:block;margin: 0px; padding: 0px; ">0</div>
+                                <div id="notif-count" style="color:white;font-size:11px;font-weight:bold;left:3px;position:absolute;right:4px;text-align:center;top:4px;width:20px;display:block;margin: 0px; padding: 0px; ">0</div>
                             </div>
                         </div>
                     </div>
@@ -2977,6 +3023,244 @@
                 <link rel="prefetch" href="{{ base_url }}/xml/gz/v855098/FarmConfig.swf">
                 <link rel="prefetch" href="{{ base_url }}/xml/gz/v855098/en_US.swf">
             </div>
+
+            <!-- FRIEND REQUESTS & DIRECT GIFTING MODAL -->
+            <div id="fb-social-modal" style="display:none;position:fixed;top:0;left:0;right:0;bottom:0;background:rgba(0,0,0,0.55);z-index:9999;text-align:left;font-family:'Lucida Grande',Tahoma,Verdana,Arial,sans-serif;font-size:12px;">
+                <div style="width:620px;max-width:95%;margin:40px auto;background:#fff;border:2px solid #3b5998;box-shadow:0 4px 18px rgba(0,0,0,0.35);">
+                    <div style="background:#3b5998;color:#fff;padding:8px 12px;font-weight:bold;display:flex;justify-content:space-between;align-items:center;">
+                        <span>Neighbors &amp; Building Help</span>
+                        <a href="#" onclick="closeSocialModal(); return false;" style="color:#fff;text-decoration:none;font-size:14px;">[Close]</a>
+                    </div>
+                    <div style="background:#eceff5;border-bottom:1px solid #d8dfea;padding:6px 12px;display:flex;gap:8px;">
+                        <button type="button" id="tab-btn-requests" onclick="switchSocialTab('requests')" style="padding:4px 10px;border:1px solid #29447e;background:#5b74a8;color:#fff;font-weight:bold;cursor:pointer;">Friend Requests Mailbox</button>
+                        <button type="button" id="tab-btn-gift" onclick="switchSocialTab('gift')" style="padding:4px 10px;border:1px solid #bdc7d8;background:#fff;color:#3b5998;font-weight:bold;cursor:pointer;">Send Gift to Neighbor</button>
+                    </div>
+                    <div id="social-status-msg" style="display:none;margin:10px 12px 0;padding:7px 10px;background:#e7f3ff;border:1px solid #8ab4f8;color:#1c4d8d;font-weight:bold;"></div>
+
+                    <div id="social-tab-requests" style="padding:12px;max-height:420px;overflow-y:auto;">
+                        <div style="border:1px solid #d8dfea;background:#f7f8fa;padding:9px;margin-bottom:12px;">
+                            <div style="font-weight:bold;color:#3b5998;margin-bottom:6px;">Ask Friends for a Building Part</div>
+                            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+                                <select id="req-part-select" style="padding:4px;border:1px solid #bdc7d8;min-width:190px;"></select>
+                                <input id="req-msg-input" type="text" placeholder="Optional note (e.g. For my Barn)" style="flex:1;padding:4px 6px;border:1px solid #bdc7d8;min-width:160px;">
+                                <button type="button" onclick="submitHelpRequest()" style="padding:4px 12px;border:1px solid #3b6e22;background:#5b9a3d;color:#fff;font-weight:bold;cursor:pointer;">Post Request</button>
+                            </div>
+                        </div>
+                        <div style="font-weight:bold;color:#333;margin-bottom:6px;">Incoming Requests from Neighbors</div>
+                        <div id="incoming-requests-list" style="margin-bottom:12px;"></div>
+                        <div style="font-weight:bold;color:#666;margin-bottom:6px;">Your Active Requests</div>
+                        <div id="outgoing-requests-list"></div>
+                    </div>
+
+                    <div id="social-tab-gift" style="display:none;padding:12px;max-height:420px;overflow-y:auto;">
+                        <div style="margin-bottom:10px;">
+                            <label style="font-weight:bold;display:block;margin-bottom:4px;">1. Select Neighbor:</label>
+                            <select id="gift-neighbor-select" style="width:100%;padding:5px;border:1px solid #bdc7d8;"></select>
+                        </div>
+                        <div style="margin-bottom:10px;">
+                            <label style="font-weight:bold;display:block;margin-bottom:4px;">2. Search &amp; Select Gift / Building Part:</label>
+                            <input id="gift-search-input" type="text" placeholder="Filter parts (e.g. nail, brick, board, cow)..." oninput="renderGiftCatalog()" style="width:100%;padding:5px;border:1px solid #bdc7d8;margin-bottom:6px;">
+                            <select id="gift-item-select" size="7" style="width:100%;padding:4px;border:1px solid #bdc7d8;"></select>
+                        </div>
+                        <div style="display:flex;justify-content:space-between;align-items:center;">
+                            <span style="color:#666;font-size:11px;">Delivered straight to neighbor's Gift Box (recipient reloads or opens Gift Box).</span>
+                            <button type="button" onclick="submitDirectGift()" style="padding:5px 14px;border:1px solid #3b6e22;background:#5b9a3d;color:#fff;font-weight:bold;cursor:pointer;">Send Gift</button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            <script>
+                var _socialState = { incoming: [], outgoing: [], neighbors: [], catalog: [], unread_count: 0 };
+
+                function _escHtml(s) {
+                    return String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+                }
+
+                function showSocialStatus(msg, isErr) {
+                    var el = document.getElementById("social-status-msg");
+                    if (!el) return;
+                    el.style.display = "block";
+                    el.style.background = isErr ? "#fde8e8" : "#e7f3ff";
+                    el.style.borderColor = isErr ? "#e05d5d" : "#8ab4f8";
+                    el.style.color = isErr ? "#9b1c1c" : "#1c4d8d";
+                    el.textContent = msg;
+                }
+
+                function openSocialModal(tab) {
+                    document.getElementById("fb-social-modal").style.display = "block";
+                    document.getElementById("social-status-msg").style.display = "none";
+                    switchSocialTab(tab || "requests");
+                    window.refreshSocialState();
+                }
+
+                function closeSocialModal() {
+                    document.getElementById("fb-social-modal").style.display = "none";
+                }
+
+                function switchSocialTab(tab) {
+                    var isReq = (tab !== "gift");
+                    document.getElementById("social-tab-requests").style.display = isReq ? "block" : "none";
+                    document.getElementById("social-tab-gift").style.display = isReq ? "none" : "block";
+                    document.getElementById("tab-btn-requests").style.background = isReq ? "#5b74a8" : "#fff";
+                    document.getElementById("tab-btn-requests").style.color = isReq ? "#fff" : "#3b5998";
+                    document.getElementById("tab-btn-gift").style.background = isReq ? "#fff" : "#5b74a8";
+                    document.getElementById("tab-btn-gift").style.color = isReq ? "#3b5998" : "#fff";
+                }
+
+                function renderGiftCatalog() {
+                    var sel = document.getElementById("gift-item-select");
+                    var q = (document.getElementById("gift-search-input").value || "").trim().toLowerCase();
+                    if (!sel) return;
+                    var html = "";
+                    for (var i = 0; i < _socialState.catalog.length; i++) {
+                        var it = _socialState.catalog[i];
+                        if (q && it.label.toLowerCase().indexOf(q) === -1 && it.name.toLowerCase().indexOf(q) === -1) continue;
+                        html += '<option value="' + _escHtml(it.name) + '">[' + _escHtml(it.category) + '] ' + _escHtml(it.label) + ' (' + _escHtml(it.name) + ')</option>';
+                    }
+                    sel.innerHTML = html || '<option disabled>No matching items</option>';
+                    if (sel.options.length > 0 && sel.selectedIndex === -1) sel.selectedIndex = 0;
+                }
+
+                function renderSocialUI() {
+                    var cnt = _socialState.unread_count || 0;
+                    var b1 = document.getElementById("notif-count");
+                    var b2 = document.getElementById("header-req-count");
+                    if (b1) b1.textContent = cnt;
+                    if (b2) b2.textContent = "(" + cnt + ")";
+
+                    var reqSel = document.getElementById("req-part-select");
+                    if (reqSel && reqSel.options.length === 0 && _socialState.catalog.length > 0) {
+                        var opts = "";
+                        for (var i = 0; i < _socialState.catalog.length; i++) {
+                            var it = _socialState.catalog[i];
+                            opts += '<option value="' + _escHtml(it.name) + '">' + _escHtml(it.label) + '</option>';
+                        }
+                        reqSel.innerHTML = opts;
+                    }
+
+                    var nbSel = document.getElementById("gift-neighbor-select");
+                    if (nbSel) {
+                        var prev = nbSel.value;
+                        var nopts = "";
+                        for (var j = 0; j < _socialState.neighbors.length; j++) {
+                            var nb = _socialState.neighbors[j];
+                            nopts += '<option value="' + _escHtml(nb.uid) + '">' + _escHtml(nb.name) + ' (Level ' + nb.level + ')</option>';
+                        }
+                        nbSel.innerHTML = nopts || '<option value="">No neighbors found</option>';
+                        if (prev) nbSel.value = prev;
+                    }
+
+                    if (document.getElementById("gift-item-select").options.length === 0 && _socialState.catalog.length > 0) {
+                        renderGiftCatalog();
+                    }
+
+                    var incEl = document.getElementById("incoming-requests-list");
+                    if (incEl) {
+                        if (!_socialState.incoming.length) {
+                            incEl.innerHTML = '<div style="color:#777;padding:6px 0;">No pending requests from neighbors.</div>';
+                        } else {
+                            var h = "";
+                            for (var k = 0; k < _socialState.incoming.length; k++) {
+                                var r = _socialState.incoming[k];
+                                h += '<div style="border:1px solid #d8dfea;padding:7px 9px;margin-bottom:6px;display:flex;justify-content:space-between;align-items:center;gap:8px;">'
+                                  + '<div><b>' + _escHtml(r.from_name) + '</b> needs <b>' + _escHtml(r.item_label) + '</b><div style="color:#666;font-size:11px;">' + _escHtml(r.message) + '</div></div>'
+                                  + '<div style="display:flex;gap:5px;white-space:nowrap;">'
+                                  + '<button type="button" onclick="fulfillReq(\'' + _escHtml(r.id) + '\')" style="padding:3px 9px;border:1px solid #3b6e22;background:#5b9a3d;color:#fff;font-weight:bold;cursor:pointer;">Send Help</button>'
+                                  + '<button type="button" onclick="dismissReq(\'' + _escHtml(r.id) + '\')" style="padding:3px 7px;border:1px solid #999;background:#f2f2f2;color:#333;cursor:pointer;">Ignore</button>'
+                                  + '</div></div>';
+                            }
+                            incEl.innerHTML = h;
+                        }
+                    }
+
+                    var outEl = document.getElementById("outgoing-requests-list");
+                    if (outEl) {
+                        if (!_socialState.outgoing.length) {
+                            outEl.innerHTML = '<div style="color:#777;padding:6px 0;">You have no active requests.</div>';
+                        } else {
+                            var oh = "";
+                            for (var m = 0; m < _socialState.outgoing.length; m++) {
+                                var o = _socialState.outgoing[m];
+                                var helped = (o.fulfilled_by || []).length;
+                                oh += '<div style="border:1px solid #e5e5e5;padding:6px 9px;margin-bottom:5px;display:flex;justify-content:space-between;align-items:center;">'
+                                   + '<div>Requested <b>' + _escHtml(o.item_label) + '</b> &bull; <span style="color:#166534;">' + helped + ' helped</span></div>'
+                                   + '<button type="button" onclick="dismissReq(\'' + _escHtml(o.id) + '\')" style="padding:2px 7px;border:1px solid #999;background:#f2f2f2;color:#333;cursor:pointer;">Remove</button>'
+                                   + '</div>';
+                            }
+                            outEl.innerHTML = oh;
+                        }
+                    }
+                }
+
+                window.refreshSocialState = function () {
+                    fetch("/api/social/state?_=" + Date.now())
+                        .then(function (r) { return r.json(); })
+                        .then(function (d) {
+                            if (d && d.ok) {
+                                _socialState = d;
+                                renderSocialUI();
+                            }
+                        }).catch(function () {});
+                };
+
+                function submitHelpRequest() {
+                    var itemName = document.getElementById("req-part-select").value;
+                    var msg = document.getElementById("req-msg-input").value;
+                    fetch("/api/social/request", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ item_name: itemName, message: msg })
+                    }).then(function (r) { return r.json(); }).then(function (d) {
+                        if (d && d.ok) {
+                            document.getElementById("req-msg-input").value = "";
+                            showSocialStatus("Request posted to all neighbors!", false);
+                            window.refreshSocialState();
+                        } else {
+                            showSocialStatus((d && d.error) || "Failed to post request.", true);
+                        }
+                    });
+                }
+
+                function fulfillReq(reqId) {
+                    fetch("/api/social/fulfill", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ request_id: reqId })
+                    }).then(function (r) { return r.json(); }).then(function (d) {
+                        showSocialStatus((d && (d.message || d.error)) || "Done.", !(d && d.ok));
+                        window.refreshSocialState();
+                    });
+                }
+
+                function dismissReq(reqId) {
+                    fetch("/api/social/dismiss", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ request_id: reqId })
+                    }).then(function (r) { return r.json(); }).then(function () {
+                        window.refreshSocialState();
+                    });
+                }
+
+                function submitDirectGift() {
+                    var toUid = document.getElementById("gift-neighbor-select").value;
+                    var itemName = document.getElementById("gift-item-select").value;
+                    if (!toUid || !itemName) {
+                        showSocialStatus("Please select a neighbor and an item.", true);
+                        return;
+                    }
+                    fetch("/api/social/send-gift", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ to_uid: toUid, item_name: itemName })
+                    }).then(function (r) { return r.json(); }).then(function (d) {
+                        showSocialStatus((d && (d.message || d.error)) || "Done.", !(d && d.ok));
+                    });
+                }
+
+                window.refreshSocialState();
+                setInterval(window.refreshSocialState, 10000);
+            </script>
             <div style="margin-top: 50px;">
                 <p style="font-size: 11px;">Farm Village team ~ {{version}}</p>
             </div>
