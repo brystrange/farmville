@@ -19,7 +19,8 @@ use serde::{Deserialize, Serialize};
 use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClassNameW, GetClientRect, GetWindowLongPtrW, GetWindowThreadProcessId,
+    EnumWindows, GetClassNameW, GetClientRect, GetWindowLongPtrW, GetWindowTextW,
+    GetWindowThreadProcessId,
     IsIconic, IsWindow, IsWindowVisible, PostMessageW, SetForegroundWindow, SetParent,
     SetWindowLongPtrW, SetWindowPos, ShowWindow, GWLP_HWNDPARENT, GWL_EXSTYLE, GWL_STYLE,
     SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE,
@@ -104,6 +105,8 @@ struct UserSummary {
     cash: i64,
     #[serde(default)]
     is_moderator: bool,
+    #[serde(default)]
+    avatar_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -167,6 +170,10 @@ struct ClassicHubApp {
     auth_tab: AuthTab,
     auth_busy: bool,
     auth_rx: Option<mpsc::Receiver<AuthActionResult>>,
+    avatar_tex: Option<TextureHandle>,
+    avatar_loaded_url: Option<String>,
+    avatar_rx: Option<mpsc::Receiver<Result<(String, Vec<u8>), String>>>,
+    avatar_upload_rx: Option<mpsc::Receiver<Result<String, String>>>,
     auth_notice: Option<String>,
     auth_error: Option<String>,
     unverified_email: Option<String>,
@@ -258,6 +265,10 @@ impl ClassicHubApp {
             auth_tab: AuthTab::SignIn,
             auth_busy: false,
             auth_rx,
+            avatar_tex: None,
+            avatar_loaded_url: None,
+            avatar_rx: None,
+            avatar_upload_rx: None,
             auth_notice: None,
             auth_error: None,
             unverified_email: None,
@@ -280,6 +291,165 @@ impl ClassicHubApp {
             .find(|g| g.enabled && (!g.url.is_empty() || !g.local_url.is_empty()))
             .map(|g| (g.url.clone(), g.local_url.clone()))
             .unwrap_or_default()
+    }
+
+    fn poll_avatar_responses(&mut self, ctx: &egui::Context) {
+        if let Some(rx) = &self.avatar_rx {
+            if let Ok(res) = rx.try_recv() {
+                self.avatar_rx = None;
+                if let Ok((url, bytes)) = res {
+                    if let Ok(img) = image::load_from_memory(&bytes) {
+                        let rgba = img.to_rgba8();
+                        let size = [rgba.width() as usize, rgba.height() as usize];
+                        let color_img = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
+                        self.avatar_tex = Some(ctx.load_texture(
+                            "user_avatar",
+                            color_img,
+                            egui::TextureOptions::LINEAR,
+                        ));
+                    }
+                    self.avatar_loaded_url = Some(url);
+                }
+            }
+        }
+        if let Some(rx) = &self.avatar_upload_rx {
+            if let Ok(res) = rx.try_recv() {
+                self.avatar_upload_rx = None;
+                match res {
+                    Ok(new_url) => {
+                        if let Some(sess) = &mut self.session {
+                            sess.user.avatar_url = Some(new_url);
+                            save_session_to_disk(sess);
+                        }
+                        self.avatar_loaded_url = None;
+                        self.status_msg = Some(("Avatar updated!".to_string(), false));
+                    }
+                    Err(err) => {
+                        if err != "cancelled" {
+                            self.status_msg = Some((err, true));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn start_avatar_fetch(&mut self, path_or_url: String, ctx: egui::Context) {
+        let (remote, local) = self.active_api_bases();
+        let (tx, rx) = mpsc::channel();
+        self.avatar_rx = Some(rx);
+        self.avatar_loaded_url = Some(path_or_url.clone());
+        std::thread::spawn(move || {
+            let bases = if !remote.is_empty() {
+                vec![remote, local]
+            } else {
+                vec![local]
+            };
+            let agent = build_http_agent();
+            for base in bases {
+                if base.is_empty() {
+                    continue;
+                }
+                let full = if path_or_url.starts_with("http") {
+                    path_or_url.clone()
+                } else {
+                    format!("{}{}", base.trim_end_matches('/'), path_or_url)
+                };
+                if let Ok(resp) = agent.get(&full).call() {
+                    let mut buf = Vec::new();
+                    if resp.into_reader().read_to_end(&mut buf).is_ok() && !buf.is_empty() {
+                        let _ = tx.send(Ok((path_or_url, buf)));
+                        ctx.request_repaint();
+                        return;
+                    }
+                }
+            }
+            let _ = tx.send(Err("fetch failed".to_string()));
+            ctx.request_repaint();
+        });
+    }
+
+    fn start_avatar_upload(&mut self, ctx: egui::Context) {
+        let Some(sess) = &self.session else { return };
+        let token = sess.token.clone();
+        let (remote, local) = self.active_api_bases();
+        let (tx, rx) = mpsc::channel();
+        self.avatar_upload_rx = Some(rx);
+        std::thread::spawn(move || {
+            use std::os::windows::process::CommandExt;
+            let ps = r#"Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Filter = 'Images (*.png;*.jpg;*.jpeg)|*.png;*.jpg;*.jpeg'; $d.Title = 'Choose Profile Avatar'; if ($d.ShowDialog() -eq 'OK') { Write-Output $d.FileName }"#;
+            let out = Command::new("powershell")
+                .args(["-NoProfile", "-STA", "-Command", ps])
+                .creation_flags(0x08000000)
+                .output();
+            let path_str = match out {
+                Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).trim().to_string(),
+                _ => {
+                    let _ = tx.send(Err("Could not open file picker.".to_string()));
+                    ctx.request_repaint();
+                    return;
+                }
+            };
+            if path_str.is_empty() {
+                let _ = tx.send(Err("cancelled".to_string()));
+                ctx.request_repaint();
+                return;
+            }
+            let raw = match fs::read(&path_str) {
+                Ok(b) => b,
+                Err(e) => {
+                    let _ = tx.send(Err(format!("Failed to read image: {e}")));
+                    ctx.request_repaint();
+                    return;
+                }
+            };
+            let img = match image::load_from_memory(&raw) {
+                Ok(i) => i.thumbnail(128, 128),
+                Err(e) => {
+                    let _ = tx.send(Err(format!("Invalid image: {e}")));
+                    ctx.request_repaint();
+                    return;
+                }
+            };
+            let mut png_bytes = Vec::new();
+            if let Err(e) = img.write_to(&mut std::io::Cursor::new(&mut png_bytes), image::ImageFormat::Png) {
+                let _ = tx.send(Err(format!("Failed to encode PNG: {e}")));
+                ctx.request_repaint();
+                return;
+            }
+            let b64 = encode_base64(&png_bytes);
+            let payload = serde_json::json!({
+                "image_base64": b64,
+                "content_type": "image/png"
+            });
+            let agent = build_http_agent();
+            for base in [remote, local] {
+                if base.is_empty() {
+                    continue;
+                }
+                let url = format!("{}/api/avatar", base.trim_end_matches('/'));
+                if let Ok(resp) = agent
+                    .post(&url)
+                    .set("Authorization", &format!("Bearer {token}"))
+                    .send_json(payload.clone())
+                {
+                    if let Ok(val) = resp.into_json::<serde_json::Value>() {
+                        if val.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+                            let av = val.get("avatar_url").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                            let _ = tx.send(Ok(av));
+                            ctx.request_repaint();
+                            return;
+                        }
+                        let err = val.get("error").and_then(|v| v.as_str()).unwrap_or("Upload failed").to_string();
+                        let _ = tx.send(Err(err));
+                        ctx.request_repaint();
+                        return;
+                    }
+                }
+            }
+            let _ = tx.send(Err("Server unreachable.".to_string()));
+            ctx.request_repaint();
+        });
     }
 
     fn ready_runtime_dir(&self) -> Option<PathBuf> {
@@ -330,6 +500,7 @@ user_pref("browser.startup.homepage_override.mstone", "ignore");
 user_pref("startup.homepage_welcome_url", "");
 user_pref("startup.homepage_welcome_url.additional", "");
 user_pref("browser.tabs.warnOnClose", false);
+user_pref("dom.allow_scripts_to_close_windows", true);
 user_pref("browser.tabs.warnOnCloseOtherTabs", false);
 user_pref("browser.sessionstore.resume_from_crash", false);
 user_pref("app.update.enabled", false);
@@ -515,6 +686,15 @@ user_pref("toolkit.telemetry.enabled", false);
                 self.stop_running_game();
                 return;
             }
+            let mut title_buf = [0u16; 128];
+            let title_len = unsafe { GetWindowTextW(hwnd, title_buf.as_mut_ptr(), title_buf.len() as i32) };
+            if title_len > 0 {
+                let title = String::from_utf16_lossy(&title_buf[..title_len as usize]);
+                if title.contains("FBGameLauncher: Menu") {
+                    self.stop_running_game();
+                    return;
+                }
+            }
         } else if let Some(child) = run.child.as_mut() {
             if let Ok(Some(_)) = child.try_wait() {
                 let candidate =
@@ -629,6 +809,7 @@ impl eframe::App for ClassicHubApp {
         }
 
         self.poll_auth_responses();
+        self.poll_avatar_responses(ctx);
 
         if self.pending_launch.is_some() && self.ready_runtime_dir().is_some() {
             if let Some((g, next_p)) = self.pending_launch.take() {
@@ -1361,11 +1542,47 @@ impl ClassicHubApp {
 
                     ui.add_space(12.0);
                     if let Some(u) = &user_opt {
+                        let desired_url = u
+                            .avatar_url
+                            .clone()
+                            .unwrap_or_else(|| format!("/api/avatar/{}", u.uid));
+                        if self.avatar_loaded_url.as_deref() != Some(desired_url.as_str())
+                            && self.avatar_rx.is_none()
+                        {
+                            self.start_avatar_fetch(desired_url, ctx.clone());
+                        }
+                        if let Some(tex) = &self.avatar_tex {
+                            ui.add(
+                                egui::Image::new(tex)
+                                    .fit_to_exact_size(Vec2::new(30.0, 30.0))
+                                    .corner_radius(CornerRadius::same(4)),
+                            );
+                            ui.add_space(6.0);
+                        }
                         ui.label(
                             RichText::new(format!("Welcome, {}", u.farm_name))
                                 .size(12.5)
                                 .color(Color32::from_rgb(216, 223, 234)),
                         );
+                        ui.add_space(6.0);
+                        let uploading = self.avatar_upload_rx.is_some();
+                        if ui
+                            .add_enabled(
+                                !uploading,
+                                egui::Button::new(
+                                    RichText::new(if uploading { "Uploading..." } else { "Avatar" })
+                                        .size(11.0)
+                                        .color(Color32::WHITE),
+                                )
+                                .fill(FB_BLUE_BTN)
+                                .stroke(Stroke::new(1.0_f32, FB_BLUE_DARK))
+                                .corner_radius(CornerRadius::same(3)),
+                            )
+                            .on_hover_text("Change your avatar (synced across all games)")
+                            .clicked()
+                        {
+                            self.start_avatar_upload(ctx.clone());
+                        }
                     }
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -2320,6 +2537,22 @@ fn spawn_dock_tracker_thread(shared: Arc<DockSyncShared>) {
             }
         }
     });
+}
+
+fn encode_base64(data: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity((data.len() + 2) / 3 * 4);
+    for chunk in data.chunks(3) {
+        let b0 = chunk[0] as usize;
+        let b1 = if chunk.len() > 1 { chunk[1] as usize } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as usize } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[(n >> 18) & 63] as char);
+        out.push(TABLE[(n >> 12) & 63] as char);
+        out.push(if chunk.len() > 1 { TABLE[(n >> 6) & 63] as char } else { '=' });
+        out.push(if chunk.len() > 2 { TABLE[n & 63] as char } else { '=' });
+    }
+    out
 }
 
 fn main() -> eframe::Result<()> {

@@ -148,27 +148,20 @@ def village(UID: str) -> dict:
 # Neighbours
 
 def neighbor_uids(UID: str) -> list:
-    # Everyone on this server neighbours everyone else: there is no friend-request flow to reverse-engineer
-    # (that lived on Facebook), and the client only ever sees the list the server hands it.
-    return [uid for uid in all_uids() if uid != UID]
+    # Players are not friends by default; only explicitly added friends appear in the neighbor bar.
+    import social
+    return [uid for uid in social.get_friend_uids(UID) if uid != UID and village(uid) is not None]
 
 def profile_pic(UID: str) -> str:
-    # client ref.: src/Classes/util/FacebookSocialNetwork.as (toSocialNetworkUser), src/Classes/Friend.as
-    # The picture is just a url the client hands to a Loader, and the originals were Facebook CDN ones that
-    # were never recovered - so each save/village carries its own in `userInfo.attr.profilePic` (empty means
-    # "no picture", which is FriendBarSlot's embedded no-profile-pic art). Either a local file dropped in
-    # templates/img/profile/ ("/img/profile/<file>") or any remote url.
-    # client ref.: src/Engine/Classes/ResourceLoader.as (m_context.checkPolicyFile = true)
-    # A remote url cannot be handed to the client as-is: Flash asks its host for a crossdomain.xml first and
-    # fails with a SecurityError when there is none (no modern CDN serves one). It goes through server.py's
-    # /proxy instead, which re-serves it from our own origin.
     save = village(UID)
     if save is None:
         return ""
     pic = save["userInfo"].get("attr", {}).get("profilePic") or ""
     if pic.startswith(("http://", "https://")):
-        pic = "/proxy?url=" + quote(pic, safe="")
-    return pic
+        return "/proxy?url=" + quote(pic, safe="")
+    if pic:
+        return pic
+    return f"/api/avatar/{UID}"
 
 def neighbor_metadata(UID: str) -> list:
     # client ref.: src/Classes/Friend.as (setMetaData) - one entry per neighbour, holding exactly the fields
@@ -184,9 +177,11 @@ def neighbor_metadata(UID: str) -> list:
             continue
         player = save["userInfo"]["player"]
         xp = player.get("xp") or 0
+        raw_name = str(save["userInfo"].get("attr", {}).get("name", "Farmer") or "Farmer").strip()
+        short_name = raw_name if len(raw_name) <= 7 else (raw_name[:5] + "..")
         result.append({
             "uid": uid,
-            "name": save["userInfo"].get("attr", {}).get("name", "Farmer"),
+            "name": short_name,
             "gold": player.get("gold") or 0,
             "xp": xp,
             "level": xp_to_level(xp),
@@ -212,6 +207,10 @@ def get_player(UID: str):
     session(UID)["userInfo"]["worldSummaryData"]["farm"]["lastLoaded"] = ts_now
     player_info = session(UID)
     player_info["userInfo"]["player"]["neighbors"] = neighbor_uids(UID)
+    ff = player_info["userInfo"]["player"].get("featureFrequency")
+    if isinstance(ff, dict):
+        for k in ("CommunityNeighborsRequest", "r2AddNeighborInFlashPop", "tooManyGifts"):
+            ff.pop(k, None)
     return player_info
 
 def save_info(UID: str) -> dict:
@@ -241,7 +240,7 @@ def social_network_friends(UID: str) -> list:
         if save is None:
             continue
         raw_name = str(save["userInfo"].get("attr", {}).get("name", "Farmer") or "Farmer").strip()
-        short_name = raw_name if len(raw_name) <= 10 else (raw_name[:8] + "..")
+        short_name = raw_name if len(raw_name) <= 7 else (raw_name[:5] + "..")
         friends.append({
             "uid": uid,
             "first_name": short_name,

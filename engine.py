@@ -152,12 +152,20 @@ def apply_cash_diff(save: dict, const: int) -> None:
     if const < 0:
         save["userInfo"]["player"]["cash"] = max(0, save["userInfo"]["player"]["cash"] + const) # const is already negative
 
+def _safe_int(val, default=None):
+    if val is None or isinstance(val, dict):
+        return default
+    try:
+        return int(val)
+    except (TypeError, ValueError):
+        return default
+
 def apply_item_cost(save: dict, item_data: dict, currency: str = None) -> None:
 
     item_name = item_data["name"] if "name" in item_data else ""
-    item_cost = int(item_data["cost"]) if "cost" in item_data and item_data["cost"] is not None else None
+    item_cost = _safe_int(item_data.get("cost"))
     item_market = item_data["market"] if "market" in item_data and item_data["market"] != "" else None
-    item_cash = int(item_data["cash"]) if "cash" in item_data and item_data["cash"] is not None else None
+    item_cash = _safe_int(item_data.get("cash"))
 
     if currency is None or currency == "":
         if item_market and item_market in ["cash", "coins"]:

@@ -8,7 +8,7 @@
         <link rel="shortcut icon" href="img/favicon.gif"/>
         <link rel="icon" type="image/gif" href="img/favicon.gif"/>
     </head>
-    <body style="font-family: 'lucida grande',tahoma,verdana,arial,sans-serif">
+    <body style="font-family: 'lucida grande',tahoma,verdana,arial,sans-serif; margin: 0; padding: 0; overflow: auto;">
         <script>
             function getExperiments() {
                 console.log('getExperiments');
@@ -2742,12 +2742,25 @@
                 sendRequestsFromFlash: function (data, message, title, recipientIds, source) {
                     try {
                         var parsed = _extractSocialItem(data, message, title);
-                        parsed.to_uids = Array.isArray(recipientIds) ? recipientIds : [];
-                        fetch("/api/social/request", {
-                            method: "POST",
-                            headers: { "Content-Type": "application/json" },
-                            body: JSON.stringify(parsed)
-                        }).then(function () { if (window.refreshSocialState) window.refreshSocialState(); });
+                        var ids = Array.isArray(recipientIds) ? recipientIds : [];
+                        var metaText = [source || "", data || "", title || "", message || ""].join(" ").toLowerCase();
+                        var isNeighborReq = (!parsed.item_code && !parsed.item_name) && (metaText.indexOf("neighbor") !== -1 || ids.length > 0);
+                        if (isNeighborReq && ids.length > 0) {
+                            Promise.all(ids.map(function (toUid) {
+                                return fetch("/api/social/friend-request", {
+                                    method: "POST",
+                                    headers: { "Content-Type": "application/json" },
+                                    body: JSON.stringify({ to_uid: String(toUid) })
+                                });
+                            })).then(function () { if (window.refreshSocialState) window.refreshSocialState(); });
+                        } else {
+                            parsed.to_uids = ids;
+                            fetch("/api/social/request", {
+                                method: "POST",
+                                headers: { "Content-Type": "application/json" },
+                                body: JSON.stringify(parsed)
+                            }).then(function () { if (window.refreshSocialState) window.refreshSocialState(); });
+                        }
                     } catch (e) {}
                     try {
                         var fl = FarmNS.getFlash();
@@ -2846,12 +2859,12 @@
         </script>
 
         <center>
-            <img src="img/logo.jpg" style="width: 250px;"/>
+            <img src="img/logo.jpg" style="width: 160px; margin-top: 4px;"/>
             <div>
                 <!-- SESSION HEADER -->
-                <div id="header" style="width: 850px; margin-top: 50px;">
+                <div id="header" style="width: 850px; margin-top: 6px;">
                     <div id="session" style="float: right; font-size: 14px;">
-                        <p style="display:inline">Welcome <b>{{save_info.name}}</b>! <span id="header-xp">{{save_info.xp}}</span> xp (<a href="#" onclick="openSocialModal('requests'); return false;">Requests <span id="header-req-count" style="font-weight:bold;color:#3b5998;">(0)</span></a> | <a href="#" onclick="openSocialModal('gift'); return false;">Send Gift</a> | <a href="/logout">Log Out</a>{% if is_moderator %} | <a href="/mod">Mod Panel</a>{% endif %})</p>
+                        <p style="display:inline">Welcome <b>{{save_info.name}}</b>! <span id="header-xp">{{save_info.xp}}</span> xp (<a href="#" onclick="openSocialModal('requests'); return false;">Requests <span id="header-req-count" style="font-weight:bold;color:#3b5998;">(0)</span></a> | <a href="#" onclick="openSocialModal('friends'); return false;">Friends</a> | <a href="#" onclick="openSocialModal('gift'); return false;">Send Gift</a> | <a href="/logout">Log Out</a>{% if is_moderator %} | <a href="/mod">Mod Panel</a>{% endif %})</p>
                         <script>
                             setInterval(function () {
                                 var xhr = new XMLHttpRequest();
@@ -2878,7 +2891,7 @@
                     <div style="position:relative;float:left;height:40px;background-image:url(/img/game_bar/ecb8d4257f9af29b38f1a10c4ccb322c4ebb2e8c.png);background-color: transparent; background-position: 0px 20px; background-repeat: no-repeat; border-width: 0px; border-style: none; margin: 0px; padding: 0px 0px 0px 5px; border-color: white; ">
                     <a href="#" onclick="openSocialModal('gift'); return false;" title="Free Gifts" style="color:rgb(59, 89, 152);cursor:pointer;width:91px;background-image:url(/img/game_bar/c7ae80613dbb3a1aa848ddf6fb3baea29c233ec6.png);background-color: transparent; text-decoration:none;float:left;height:27px;margin: 11px 0px 0px 4px; "></a>
                     <a href="#" title="Play" style="color:rgb(59, 89, 152);cursor:pointer;width:36px;background-image:url(/img/game_bar/8bba081e4b32e771144af4a7404209007dff7756.png);background-color: transparent; text-decoration:none;float:left;height:27px;background-position: 0px -27px; margin: 11px 0px 0px 4px;" target="_blank"></a>
-                    <a href="#" title="Add Neighbors" onclick="document.getElementById('flashapp').popR2AddNeighbor('open')" style="color:rgb(59, 89, 152);cursor:pointer;width:99px;background-image:url(/img/game_bar/c82d6a5be3328edc136a4f5f2ba7f3ed6228f7b4.png);background-color: transparent; text-decoration:none;float:left;height:27px;margin: 11px 0px 0px 4px; "></a>
+                    <a href="#" title="Add Neighbors" onclick="openSocialModal('friends'); return false;" style="color:rgb(59, 89, 152);cursor:pointer;width:99px;background-image:url(/img/game_bar/c82d6a5be3328edc136a4f5f2ba7f3ed6228f7b4.png);background-color: transparent; text-decoration:none;float:left;height:27px;margin: 11px 0px 0px 4px; "></a>
                     <a href="#" target="_blank" title="Add Farm Coins &amp; Cash" style="color:rgb(59, 89, 152);cursor:pointer;width:278px;background-image:url(/img/game_bar/15509e6078e7b7da47c0cd1bf5c643bd9b2ddb64.png);background-color: transparent; text-decoration:none;float:left;height:27px;margin: 11px 0px 0px 4px; ">
                         <div style="position:absolute;width:160px;height:36px;background-image:url(/img/game_bar/a8e4cf2a4842f3dec98ec268d66475c8173b8026.png);background-color: transparent; left:362px;top:1px;display:block;background-repeat: no-repeat; margin: 0px; padding: 0px; ">
                             <!-- Timer -->
@@ -2915,10 +2928,11 @@
                     <param NAME=wmode VALUE=direct>
                     <param NAME=bgcolor VALUE=#9ee9f2>
                     <param name="allowFullScreen" value="true" />
+                    <param name="allowFullScreenInteractive" value="true" />
                     <embed
                         id="flashapp",
-                        src="embeds/Flash/v855097-855094/FV_Preloader.swf?swfLocation=embeds/Flash/v855097-855094/FarmGame.swf"
-                        allowFullScreen="true" wmode="direct" bgcolor="#9ee9f2" quality=high WIDTH="1018" HEIGHT="600" NAME="fv" ALIGN=""
+                        src="embeds/Flash/v855097-855094/FV_Preloader.swf?swfLocation=embeds/Flash/v855097-855094/FarmGame.swf?v=5"
+                        allowFullScreen="true" allowFullScreenInteractive="true" wmode="direct" bgcolor="#9ee9f2" quality=high WIDTH="1018" HEIGHT="600" NAME="fv" ALIGN=""
                         TYPE="application/x-shockwave-flash" PLUGINSPAGE="http://www.macromedia.com/go/getflashplayer"
                         flashvars='brk=0
 
@@ -2928,14 +2942,14 @@
                             &sn_app_url={{ base_url }}/sn_app_url/&brk=0
                             &asset_url={{ base_url }}/&brk=0
                             &additional_asset_urls={{ base_url }}/&brk=0
-                            &quest_url={{ base_url }}/xml/gz/v855098/questSettings_0.xml.gz&brk=0
-                            &quest_min_url={{ base_url }}/xml/gz/v855098/questSettings_0.xml.gz&brk=0
+                            &quest_url={{ base_url }}/xml/gz/v855098/questSettings_0.xml.gz?v=4&brk=0
+                            &quest_min_url={{ base_url }}/xml/gz/v855098/questSettings_0.xml.gz?v=4&brk=0
                             &xml_url={{ base_url }}/xml/gz/v855098/&brk=0
                             &assethash_url=&brk=0
                             &master_assethash_url={{ base_url }}/assethash/v9/&brk=0
                             &masterysigns_amf_url={{ base_url }}/masterysigns/v1/&brk=0
                             &items_amf_pristine_version={{ base_url }}/assets/hashed/itemsamfpristine/&brk=0
-                            &items_opt_amf={{ base_url }}/xml/gz/v855038/items_opt.amf?v=2&brk=0
+                            &items_opt_amf={{ base_url }}/xml/gz/v855038/items_opt.amf?v=3&brk=0
 
                         &__SERVER_INFO__&brk=0
 
@@ -3017,7 +3031,7 @@
                     </embed>
                 </object>
                 <!-- PREFETCHED ASSETS -->
-                <link rel="prefetch" href="{{ base_url }}/xml/gz/v855038/items_opt.amf?v=2">
+                <link rel="prefetch" href="{{ base_url }}/xml/gz/v855038/items_opt.amf?v=3">
                 <link rel="prefetch" href="{{ base_url }}/xml/gz/v855098/gameSettings.xml.gz">
                 <link rel="prefetch" href="{{ base_url }}/xml/gz/v855098/gameSettingsCMS.xml.gz">
                 <link rel="prefetch" href="{{ base_url }}/xml/gz/v855098/FarmConfig.swf">
@@ -3031,8 +3045,9 @@
                         <span>Neighbors &amp; Building Help</span>
                         <a href="#" onclick="closeSocialModal(); return false;" style="color:#fff;text-decoration:none;font-size:14px;">[Close]</a>
                     </div>
-                    <div style="background:#eceff5;border-bottom:1px solid #d8dfea;padding:6px 12px;display:flex;gap:8px;">
-                        <button type="button" id="tab-btn-requests" onclick="switchSocialTab('requests')" style="padding:4px 10px;border:1px solid #29447e;background:#5b74a8;color:#fff;font-weight:bold;cursor:pointer;">Friend Requests Mailbox</button>
+                    <div style="background:#eceff5;border-bottom:1px solid #d8dfea;padding:6px 12px;display:flex;gap:8px;flex-wrap:wrap;">
+                        <button type="button" id="tab-btn-requests" onclick="switchSocialTab('requests')" style="padding:4px 10px;border:1px solid #29447e;background:#5b74a8;color:#fff;font-weight:bold;cursor:pointer;">Requests Mailbox</button>
+                        <button type="button" id="tab-btn-friends" onclick="switchSocialTab('friends')" style="padding:4px 10px;border:1px solid #bdc7d8;background:#fff;color:#3b5998;font-weight:bold;cursor:pointer;">Add Friends</button>
                         <button type="button" id="tab-btn-gift" onclick="switchSocialTab('gift')" style="padding:4px 10px;border:1px solid #bdc7d8;background:#fff;color:#3b5998;font-weight:bold;cursor:pointer;">Send Gift to Neighbor</button>
                     </div>
                     <div id="social-status-msg" style="display:none;margin:10px 12px 0;padding:7px 10px;background:#e7f3ff;border:1px solid #8ab4f8;color:#1c4d8d;font-weight:bold;"></div>
@@ -3041,7 +3056,8 @@
                         <div style="border:1px solid #d8dfea;background:#f7f8fa;padding:9px;margin-bottom:12px;">
                             <div style="font-weight:bold;color:#3b5998;margin-bottom:6px;">Ask Friends for a Building Part</div>
                             <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-                                <select id="req-part-select" style="padding:4px;border:1px solid #bdc7d8;min-width:190px;"></select>
+                                <img id="req-part-icon" src="" alt="" style="width:24px;height:24px;object-fit:contain;display:none;background:#fff;border:1px solid #d8dfea;border-radius:2px;">
+                                <select id="req-part-select" onchange="updateReqPartIcon()" style="padding:4px;border:1px solid #bdc7d8;min-width:190px;"></select>
                                 <input id="req-msg-input" type="text" placeholder="Optional note (e.g. For my Barn)" style="flex:1;padding:4px 6px;border:1px solid #bdc7d8;min-width:160px;">
                                 <button type="button" onclick="submitHelpRequest()" style="padding:4px 12px;border:1px solid #3b6e22;background:#5b9a3d;color:#fff;font-weight:bold;cursor:pointer;">Post Request</button>
                             </div>
@@ -3052,25 +3068,41 @@
                         <div id="outgoing-requests-list"></div>
                     </div>
 
+                    <div id="social-tab-friends" style="display:none;padding:12px;max-height:420px;overflow-y:auto;">
+                        <div style="font-weight:bold;color:#3b5998;margin-bottom:6px;">Incoming Friend Requests</div>
+                        <div id="incoming-friend-requests-list" style="margin-bottom:12px;"></div>
+                        <div style="font-weight:bold;color:#333;margin-bottom:6px;">Find Players to Add</div>
+                        <input id="friend-search-input" type="text" placeholder="Search by farm name..." oninput="renderFriendsTab()" style="width:100%;padding:5px;border:1px solid #bdc7d8;margin-bottom:8px;">
+                        <div id="discover-players-list" style="margin-bottom:12px;"></div>
+                        <div style="font-weight:bold;color:#333;margin-bottom:4px;">Your Added Friends <span style="font-weight:normal;color:#666;font-size:11px;">(Reload Game to refresh Neighbor Bar)</span></div>
+                        <div id="added-friends-list"></div>
+                    </div>
+
                     <div id="social-tab-gift" style="display:none;padding:12px;max-height:420px;overflow-y:auto;">
                         <div style="margin-bottom:10px;">
-                            <label style="font-weight:bold;display:block;margin-bottom:4px;">1. Select Neighbor:</label>
-                            <select id="gift-neighbor-select" style="width:100%;padding:5px;border:1px solid #bdc7d8;"></select>
+                            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+                                <label style="font-weight:bold;">1. Select Friends (1 gift/day per friend):</label>
+                                <span style="display:flex;gap:6px;">
+                                    <button type="button" onclick="selectAllGiftFriends(true)" style="padding:2px 7px;border:1px solid #bdc7d8;background:#f7f8fa;color:#3b5998;font-size:11px;cursor:pointer;">Select All Available</button>
+                                    <button type="button" onclick="selectAllGiftFriends(false)" style="padding:2px 7px;border:1px solid #bdc7d8;background:#fff;color:#555;font-size:11px;cursor:pointer;">Clear</button>
+                                </span>
+                            </div>
+                            <div id="gift-neighbors-list" style="max-height:115px;overflow-y:auto;border:1px solid #bdc7d8;background:#fff;padding:4px 6px;"></div>
                         </div>
                         <div style="margin-bottom:10px;">
                             <label style="font-weight:bold;display:block;margin-bottom:4px;">2. Search &amp; Select Gift / Building Part:</label>
-                            <input id="gift-search-input" type="text" placeholder="Filter parts (e.g. nail, brick, board, cow)..." oninput="renderGiftCatalog()" style="width:100%;padding:5px;border:1px solid #bdc7d8;margin-bottom:6px;">
-                            <select id="gift-item-select" size="7" style="width:100%;padding:4px;border:1px solid #bdc7d8;"></select>
+                            <input id="gift-search-input" type="text" placeholder="Filter parts (e.g. nail, brick, board, cow)..." oninput="renderGiftCatalog()" style="width:100%;padding:5px;border:1px solid #bdc7d8;margin-bottom:6px;box-sizing:border-box;">
+                            <div id="gift-item-list" style="height:155px;overflow-y:auto;border:1px solid #bdc7d8;background:#fff;"></div>
                         </div>
                         <div style="display:flex;justify-content:space-between;align-items:center;">
-                            <span style="color:#666;font-size:11px;">Delivered straight to neighbor's Gift Box (recipient reloads or opens Gift Box).</span>
+                            <span style="color:#666;font-size:11px;">Delivered straight to each friend's Gift Box (max 1 per day per friend).</span>
                             <button type="button" onclick="submitDirectGift()" style="padding:5px 14px;border:1px solid #3b6e22;background:#5b9a3d;color:#fff;font-weight:bold;cursor:pointer;">Send Gift</button>
                         </div>
                     </div>
                 </div>
             </div>
             <script>
-                var _socialState = { incoming: [], outgoing: [], neighbors: [], catalog: [], unread_count: 0 };
+                var _socialState = { incoming: [], outgoing: [], neighbors: [], friends: [], incoming_friend_requests: [], discover_players: [], catalog: [], unread_count: 0 };
 
                 function _escHtml(s) {
                     return String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -3098,27 +3130,239 @@
                 }
 
                 function switchSocialTab(tab) {
-                    var isReq = (tab !== "gift");
-                    document.getElementById("social-tab-requests").style.display = isReq ? "block" : "none";
-                    document.getElementById("social-tab-gift").style.display = isReq ? "none" : "block";
-                    document.getElementById("tab-btn-requests").style.background = isReq ? "#5b74a8" : "#fff";
-                    document.getElementById("tab-btn-requests").style.color = isReq ? "#fff" : "#3b5998";
-                    document.getElementById("tab-btn-gift").style.background = isReq ? "#fff" : "#5b74a8";
-                    document.getElementById("tab-btn-gift").style.color = isReq ? "#3b5998" : "#fff";
+                    var tabs = ["requests", "friends", "gift"];
+                    for (var i = 0; i < tabs.length; i++) {
+                        var t = tabs[i];
+                        var active = (t === (tab || "requests"));
+                        document.getElementById("social-tab-" + t).style.display = active ? "block" : "none";
+                        var btn = document.getElementById("tab-btn-" + t);
+                        if (btn) {
+                            btn.style.background = active ? "#5b74a8" : "#fff";
+                            btn.style.color = active ? "#fff" : "#3b5998";
+                            btn.style.borderColor = active ? "#29447e" : "#bdc7d8";
+                        }
+                    }
                 }
 
-                function renderGiftCatalog() {
-                    var sel = document.getElementById("gift-item-select");
-                    var q = (document.getElementById("gift-search-input").value || "").trim().toLowerCase();
-                    if (!sel) return;
+                function _avatarImg(url) {
+                    var src = url || "/img/profile/unk.48.png";
+                    return '<img src="' + _escHtml(src) + '" alt="" style="width:28px;height:28px;border-radius:3px;object-fit:cover;border:1px solid #d8dfea;flex-shrink:0;" onerror="this.src=\'/img/profile/unk.48.png\'">';
+                }
+
+                function renderFriendsTab() {
+                    var ifrEl = document.getElementById("incoming-friend-requests-list");
+                    if (ifrEl) {
+                        var ifrs = _socialState.incoming_friend_requests || [];
+                        if (!ifrs.length) {
+                            ifrEl.innerHTML = '<div style="color:#777;padding:4px 0;">No pending friend requests.</div>';
+                        } else {
+                            var fh = "";
+                            for (var i = 0; i < ifrs.length; i++) {
+                                var fr = ifrs[i];
+                                fh += '<div style="border:1px solid #d8dfea;padding:6px 9px;margin-bottom:5px;display:flex;justify-content:space-between;align-items:center;gap:8px;">'
+                                   + '<span style="display:flex;align-items:center;gap:8px;">' + _avatarImg(fr.from_avatar) + '<span><b>' + _escHtml(fr.from_name) + '</b> wants to be your neighbor!</span></span>'
+                                   + '<span style="display:flex;gap:5px;">'
+                                   + '<button type="button" onclick="respondFriendReq(\'' + _escHtml(fr.id) + '\', true)" style="padding:3px 9px;border:1px solid #3b6e22;background:#5b9a3d;color:#fff;font-weight:bold;cursor:pointer;">Accept</button>'
+                                   + '<button type="button" onclick="respondFriendReq(\'' + _escHtml(fr.id) + '\', false)" style="padding:3px 7px;border:1px solid #999;background:#f2f2f2;color:#333;cursor:pointer;">Decline</button>'
+                                   + '</span></div>';
+                            }
+                            ifrEl.innerHTML = fh;
+                        }
+                    }
+
+                    var discEl = document.getElementById("discover-players-list");
+                    if (discEl) {
+                        var q = (document.getElementById("friend-search-input").value || "").trim().toLowerCase();
+                        var players = _socialState.discover_players || [];
+                        var dh = "";
+                        for (var j = 0; j < players.length; j++) {
+                            var p = players[j];
+                            if (q && p.name.toLowerCase().indexOf(q) === -1) continue;
+                            var btn = p.pending_sent
+                                ? '<span style="color:#666;font-size:11px;">Request Sent</span>'
+                                : '<button type="button" onclick="sendFriendReq(\'' + _escHtml(p.uid) + '\')" style="padding:3px 9px;border:1px solid #29447e;background:#5b74a8;color:#fff;font-weight:bold;cursor:pointer;">Add Friend</button>';
+                            dh += '<div style="border:1px solid #e5e5e5;padding:6px 9px;margin-bottom:5px;display:flex;justify-content:space-between;align-items:center;gap:8px;">'
+                               + '<span style="display:flex;align-items:center;gap:8px;">' + _avatarImg(p.avatar) + '<span><b>' + _escHtml(p.name) + '</b> (Level ' + p.level + ')</span></span>' + btn + '</div>';
+                        }
+                        discEl.innerHTML = dh || '<div style="color:#777;padding:4px 0;">No players found.</div>';
+                    }
+
+                    var afEl = document.getElementById("added-friends-list");
+                    if (afEl) {
+                        var frs = _socialState.friends || [];
+                        if (!frs.length) {
+                            afEl.innerHTML = '<div style="color:#777;padding:4px 0;">You have no friends yet. Add players above!</div>';
+                        } else {
+                            var ah = "";
+                            for (var k = 0; k < frs.length; k++) {
+                                var f = frs[k];
+                                ah += '<div style="border:1px solid #e5e5e5;padding:6px 9px;margin-bottom:5px;display:flex;justify-content:space-between;align-items:center;gap:8px;">'
+                                   + '<span style="display:flex;align-items:center;gap:8px;">' + _avatarImg(f.avatar) + '<span><b>' + _escHtml(f.name) + '</b> (Level ' + f.level + ')</span></span>'
+                                   + '<button type="button" onclick="removeFriend(\'' + _escHtml(f.uid) + '\')" style="padding:2px 7px;border:1px solid #999;background:#f2f2f2;color:#333;cursor:pointer;">Remove</button></div>';
+                            }
+                            afEl.innerHTML = ah;
+                        }
+                    }
+                }
+
+                function sendFriendReq(toUid) {
+                    fetch("/api/social/friend-request", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ to_uid: toUid })
+                    }).then(function (r) { return r.json(); }).then(function (d) {
+                        showSocialStatus((d && (d.message || d.error)) || "Done.", !(d && d.ok));
+                        window.refreshSocialState();
+                    });
+                }
+
+                function respondFriendReq(reqId, accept) {
+                    fetch("/api/social/friend-respond", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ request_id: reqId, accept: accept })
+                    }).then(function (r) { return r.json(); }).then(function (d) {
+                        showSocialStatus((d && (d.message || d.error)) || "Done.", !(d && d.ok));
+                        window.refreshSocialState();
+                    });
+                }
+
+                function removeFriend(friendUid) {
+                    fetch("/api/social/friend-remove", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ friend_uid: friendUid })
+                    }).then(function (r) { return r.json(); }).then(function (d) {
+                        showSocialStatus((d && (d.message || d.error)) || "Done.", !(d && d.ok));
+                        window.refreshSocialState();
+                    });
+                }
+
+                var _selectedGiftFriends = {};
+                var _selectedGiftItem = "";
+                var _lastGiftNeighborsHtml = "";
+                var _lastGiftCatalogHtml = "";
+
+                function updateReqPartIcon() {
+                    var sel = document.getElementById("req-part-select");
+                    var img = document.getElementById("req-part-icon");
+                    if (!sel || !img) return;
+                    var val = sel.value;
+                    var iconUrl = "";
+                    for (var i = 0; i < _socialState.catalog.length; i++) {
+                        if (_socialState.catalog[i].name === val) {
+                            iconUrl = _socialState.catalog[i].icon || "";
+                            break;
+                        }
+                    }
+                    if (iconUrl) {
+                        img.src = iconUrl;
+                        img.style.display = "inline-block";
+                    } else {
+                        img.style.display = "none";
+                    }
+                }
+
+                function toggleGiftFriend(uid, checked) {
+                    if (checked) {
+                        _selectedGiftFriends[uid] = true;
+                    } else {
+                        delete _selectedGiftFriends[uid];
+                    }
+                }
+
+                function selectAllGiftFriends(selectAll) {
+                    var nbs = _socialState.neighbors || [];
+                    for (var i = 0; i < nbs.length; i++) {
+                        var nb = nbs[i];
+                        if (selectAll && !nb.gifted_today) {
+                            _selectedGiftFriends[nb.uid] = true;
+                        } else {
+                            delete _selectedGiftFriends[nb.uid];
+                        }
+                    }
+                    renderGiftNeighbors(true);
+                }
+
+                function renderGiftNeighbors(force) {
+                    var el = document.getElementById("gift-neighbors-list");
+                    if (!el) return;
+                    var nbs = _socialState.neighbors || [];
                     var html = "";
+                    if (!nbs.length) {
+                        html = '<div style="color:#777;padding:4px 2px;">No friends yet. Add friends in the Add Friends tab!</div>';
+                    } else {
+                        for (var j = 0; j < nbs.length; j++) {
+                            var nb = nbs[j];
+                            if (nb.gifted_today) delete _selectedGiftFriends[nb.uid];
+                            var checked = !!_selectedGiftFriends[nb.uid] && !nb.gifted_today;
+                            var disabledAttr = nb.gifted_today ? ' disabled="disabled"' : "";
+                            var checkedAttr = checked ? ' checked="checked"' : "";
+                            var rowStyle = "display:flex;align-items:center;justify-content:space-between;padding:4px 4px;border-bottom:1px solid #f0f2f5;cursor:" + (nb.gifted_today ? "default;color:#888;" : "pointer;");
+                            var badge = nb.gifted_today
+                                ? '<span style="font-size:11px;color:#888;background:#f0f2f5;padding:1px 6px;border-radius:3px;">Sent today</span>'
+                                : '<span style="font-size:11px;color:#666;">Level ' + nb.level + '</span>';
+                            html += '<label style="' + rowStyle + '">'
+                                + '<span style="display:flex;align-items:center;gap:6px;">'
+                                + '<input type="checkbox" class="gift-friend-cb" value="' + _escHtml(nb.uid) + '"' + checkedAttr + disabledAttr + ' onchange="toggleGiftFriend(\'' + _escHtml(nb.uid) + '\', this.checked)">'
+                                + _avatarImg(nb.avatar)
+                                + '<b>' + _escHtml(nb.name) + '</b></span>' + badge + '</label>';
+                        }
+                    }
+                    if (force || html !== _lastGiftNeighborsHtml) {
+                        var st = el.scrollTop;
+                        el.innerHTML = html;
+                        el.scrollTop = st;
+                        _lastGiftNeighborsHtml = html;
+                    }
+                }
+
+                function selectGiftItem(name) {
+                    _selectedGiftItem = name;
+                    renderGiftCatalog(true);
+                }
+
+                function renderGiftCatalog(force) {
+                    var listEl = document.getElementById("gift-item-list");
+                    var q = (document.getElementById("gift-search-input").value || "").trim().toLowerCase();
+                    if (!listEl) return;
+                    var html = "";
+                    var firstMatch = "";
+                    var selectedStillVisible = false;
                     for (var i = 0; i < _socialState.catalog.length; i++) {
                         var it = _socialState.catalog[i];
                         if (q && it.label.toLowerCase().indexOf(q) === -1 && it.name.toLowerCase().indexOf(q) === -1) continue;
-                        html += '<option value="' + _escHtml(it.name) + '">[' + _escHtml(it.category) + '] ' + _escHtml(it.label) + ' (' + _escHtml(it.name) + ')</option>';
+                        if (!firstMatch) firstMatch = it.name;
+                        if (it.name === _selectedGiftItem) selectedStillVisible = true;
                     }
-                    sel.innerHTML = html || '<option disabled>No matching items</option>';
-                    if (sel.options.length > 0 && sel.selectedIndex === -1) sel.selectedIndex = 0;
+                    if ((!_selectedGiftItem || !selectedStillVisible) && firstMatch) {
+                        _selectedGiftItem = firstMatch;
+                    }
+                    for (var j = 0; j < _socialState.catalog.length; j++) {
+                        var item = _socialState.catalog[j];
+                        if (q && item.label.toLowerCase().indexOf(q) === -1 && item.name.toLowerCase().indexOf(q) === -1) continue;
+                        var active = (item.name === _selectedGiftItem);
+                        var bg = active ? "#e7f3ff" : "#fff";
+                        var borderLeft = active ? "3px solid #3b5998" : "3px solid transparent";
+                        var imgHtml = item.icon
+                            ? '<img src="' + _escHtml(item.icon) + '" alt="" style="width:26px;height:26px;object-fit:contain;flex-shrink:0;" onerror="this.style.visibility=\'hidden\'">'
+                            : '<span style="width:26px;height:26px;display:inline-block;flex-shrink:0;"></span>';
+                        html += '<div onclick="selectGiftItem(\'' + _escHtml(item.name) + '\')" style="display:flex;align-items:center;gap:8px;padding:4px 8px;border-bottom:1px solid #f0f2f5;cursor:pointer;background:' + bg + ';border-left:' + borderLeft + ';">'
+                            + imgHtml
+                            + '<div style="flex:1;min-width:0;">'
+                            + '<div style="font-weight:' + (active ? 'bold' : 'normal') + ';color:#222;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + _escHtml(item.label) + '</div>'
+                            + '<div style="font-size:10px;color:#777;">[' + _escHtml(item.category) + '] ' + _escHtml(item.name) + '</div>'
+                            + '</div></div>';
+                    }
+                    if (!html) {
+                        html = '<div style="color:#777;padding:8px;">No matching items</div>';
+                    }
+                    if (force || html !== _lastGiftCatalogHtml) {
+                        var st = listEl.scrollTop;
+                        listEl.innerHTML = html;
+                        listEl.scrollTop = st;
+                        _lastGiftCatalogHtml = html;
+                    }
                 }
 
                 function renderSocialUI() {
@@ -3136,23 +3380,12 @@
                             opts += '<option value="' + _escHtml(it.name) + '">' + _escHtml(it.label) + '</option>';
                         }
                         reqSel.innerHTML = opts;
+                        updateReqPartIcon();
                     }
 
-                    var nbSel = document.getElementById("gift-neighbor-select");
-                    if (nbSel) {
-                        var prev = nbSel.value;
-                        var nopts = "";
-                        for (var j = 0; j < _socialState.neighbors.length; j++) {
-                            var nb = _socialState.neighbors[j];
-                            nopts += '<option value="' + _escHtml(nb.uid) + '">' + _escHtml(nb.name) + ' (Level ' + nb.level + ')</option>';
-                        }
-                        nbSel.innerHTML = nopts || '<option value="">No neighbors found</option>';
-                        if (prev) nbSel.value = prev;
-                    }
-
-                    if (document.getElementById("gift-item-select").options.length === 0 && _socialState.catalog.length > 0) {
-                        renderGiftCatalog();
-                    }
+                    renderGiftNeighbors(false);
+                    renderGiftCatalog(false);
+                    renderFriendsTab();
 
                     var incEl = document.getElementById("incoming-requests-list");
                     if (incEl) {
@@ -3162,8 +3395,12 @@
                             var h = "";
                             for (var k = 0; k < _socialState.incoming.length; k++) {
                                 var r = _socialState.incoming[k];
+                                var rImg = r.item_icon
+                                    ? '<img src="' + _escHtml(r.item_icon) + '" alt="" style="width:28px;height:28px;object-fit:contain;flex-shrink:0;" onerror="this.style.visibility=\'hidden\'">'
+                                    : '';
                                 h += '<div style="border:1px solid #d8dfea;padding:7px 9px;margin-bottom:6px;display:flex;justify-content:space-between;align-items:center;gap:8px;">'
-                                  + '<div><b>' + _escHtml(r.from_name) + '</b> needs <b>' + _escHtml(r.item_label) + '</b><div style="color:#666;font-size:11px;">' + _escHtml(r.message) + '</div></div>'
+                                  + '<div style="display:flex;align-items:center;gap:8px;">' + rImg
+                                  + '<div><b>' + _escHtml(r.from_name) + '</b> needs <b>' + _escHtml(r.item_label) + '</b><div style="color:#666;font-size:11px;">' + _escHtml(r.message) + '</div></div></div>'
                                   + '<div style="display:flex;gap:5px;white-space:nowrap;">'
                                   + '<button type="button" onclick="fulfillReq(\'' + _escHtml(r.id) + '\')" style="padding:3px 9px;border:1px solid #3b6e22;background:#5b9a3d;color:#fff;font-weight:bold;cursor:pointer;">Send Help</button>'
                                   + '<button type="button" onclick="dismissReq(\'' + _escHtml(r.id) + '\')" style="padding:3px 7px;border:1px solid #999;background:#f2f2f2;color:#333;cursor:pointer;">Ignore</button>'
@@ -3182,8 +3419,11 @@
                             for (var m = 0; m < _socialState.outgoing.length; m++) {
                                 var o = _socialState.outgoing[m];
                                 var helped = (o.fulfilled_by || []).length;
+                                var oImg = o.item_icon
+                                    ? '<img src="' + _escHtml(o.item_icon) + '" alt="" style="width:24px;height:24px;object-fit:contain;flex-shrink:0;" onerror="this.style.visibility=\'hidden\'">'
+                                    : '';
                                 oh += '<div style="border:1px solid #e5e5e5;padding:6px 9px;margin-bottom:5px;display:flex;justify-content:space-between;align-items:center;">'
-                                   + '<div>Requested <b>' + _escHtml(o.item_label) + '</b> &bull; <span style="color:#166534;">' + helped + ' helped</span></div>'
+                                   + '<div style="display:flex;align-items:center;gap:8px;">' + oImg + '<span>Requested <b>' + _escHtml(o.item_label) + '</b> &bull; <span style="color:#166534;">' + helped + ' helped</span></span></div>'
                                    + '<button type="button" onclick="dismissReq(\'' + _escHtml(o.id) + '\')" style="padding:2px 7px;border:1px solid #999;background:#f2f2f2;color:#333;cursor:pointer;">Remove</button>'
                                    + '</div>';
                             }
@@ -3243,23 +3483,33 @@
                 }
 
                 function submitDirectGift() {
-                    var toUid = document.getElementById("gift-neighbor-select").value;
-                    var itemName = document.getElementById("gift-item-select").value;
-                    if (!toUid || !itemName) {
-                        showSocialStatus("Please select a neighbor and an item.", true);
+                    var toUids = [];
+                    var nbs = _socialState.neighbors || [];
+                    for (var i = 0; i < nbs.length; i++) {
+                        if (_selectedGiftFriends[nbs[i].uid] && !nbs[i].gifted_today) {
+                            toUids.push(nbs[i].uid);
+                        }
+                    }
+                    var itemName = _selectedGiftItem;
+                    if (!toUids.length || !itemName) {
+                        showSocialStatus("Please select at least one available friend and an item.", true);
                         return;
                     }
                     fetch("/api/social/send-gift", {
                         method: "POST",
                         headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify({ to_uid: toUid, item_name: itemName })
+                        body: JSON.stringify({ to_uids: toUids, item_name: itemName })
                     }).then(function (r) { return r.json(); }).then(function (d) {
                         showSocialStatus((d && (d.message || d.error)) || "Done.", !(d && d.ok));
+                        if (d && d.ok) {
+                            _selectedGiftFriends = {};
+                            window.refreshSocialState();
+                        }
                     });
                 }
 
                 window.refreshSocialState();
-                setInterval(window.refreshSocialState, 10000);
+                setInterval(window.refreshSocialState, 2000);
             </script>
             <div style="margin-top: 50px;">
                 <p style="font-size: 11px;">Farm Village team ~ {{version}}</p>

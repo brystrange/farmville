@@ -61,6 +61,7 @@ import pyamf
 
 import commands
 import auth
+import firestore_avatar
 import mailer
 import social
 from engine import timestamp_now
@@ -73,7 +74,13 @@ BIND_PORT = _args.port
 PUBLIC_URL = (_args.public_url or f"http://{BIND_HOST}:{BIND_PORT}").rstrip("/")
 
 def _request_base_url() -> str:
-    return request.url_root.rstrip("/")
+    url = request.url_root.rstrip("/")
+    proto = request.headers.get("X-Forwarded-Proto", "").split(",")[0].strip().lower()
+    if not proto and "https" in request.headers.get("CF-Visitor", "").lower():
+        proto = "https"
+    if proto == "https" and url.startswith("http://"):
+        url = "https://" + url[len("http://"):]
+    return url
 
 def _public_base_url() -> str:
     if _args.public_url:
@@ -92,7 +99,7 @@ _COMPRESSIBLE_PREFIXES = ("text/", "application/json", "application/javascript",
 
 @app.after_request
 def add_performance_cache_headers(resp: Response) -> Response:
-    if resp.status_code in (200, 304) and request.path.startswith(_STATIC_CACHE_PREFIXES):
+    if resp.status_code in (200, 304) and request.path.startswith(_STATIC_CACHE_PREFIXES) and "Cache-Control" not in resp.headers:
         resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"
     if (
         resp.status_code == 200
@@ -132,7 +139,7 @@ def _launcher_size_mb() -> str:
 
 def _is_desktop_launcher() -> bool:
     ua = request.headers.get("User-Agent", "")
-    return ("fbclassicHub" in ua) or ("ZyngaGamesLauncher" in ua)
+    return ("fbclassicHub" in ua) or ("ZyngaGamesLauncher" in ua) or ("Basilisk" in ua)
 
 @app.context_processor
 def inject_launcher_status():
@@ -416,6 +423,21 @@ def auth_google_callback():
 @app.route("/logout", methods=['GET'])
 def logout():
     session.pop('UID', default=None)
+    if _is_desktop_launcher():
+        resp = Response(
+            "<!doctype html><html><head><meta charset='utf-8'>"
+            "<title>FBGameLauncher: Menu</title>"
+            "<style>body{font-family:Tahoma,Arial,sans-serif;background:#f7f7f7;color:#333;text-align:center;padding-top:80px;}"
+            ".box{display:inline-block;background:#fff;border:1px solid #bdc7d8;padding:24px 32px;}"
+            "h2{color:#3b5998;margin:0 0 10px;font-size:18px;}</style>"
+            "<script>try{window.close();}catch(e){}</script></head>"
+            "<body><div class='box'><h2>Returning to Game Menu...</h2>"
+            "<p>You have been logged out of this game. Click <b>&lt; Menu</b> at the top-left to return to the Game Menu.</p>"
+            "</div></body></html>",
+            mimetype="text/html",
+        )
+        resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+        return resp
     return redirect("/")
 
 @app.route("/play.html", methods=['GET'])
@@ -498,14 +520,51 @@ def api_social_state():
     if not uid or uid not in all_saves_uids():
         return jsonify({"ok": False, "error": "Not logged in."}), 401
     reqs = social.list_requests_for_user(uid)
+    fdata = social.list_friend_data(uid)
     return jsonify({
         "ok": True,
         "incoming": reqs["incoming"],
         "outgoing": reqs["outgoing"],
-        "unread_count": reqs["unread_count"],
+        "unread_count": reqs["unread_count"] + len(fdata["incoming_friend_requests"]),
         "neighbors": social.get_neighbors_for_user(uid),
+        "friends": fdata["friends"],
+        "incoming_friend_requests": fdata["incoming_friend_requests"],
+        "discover_players": fdata["discover_players"],
         "catalog": social.get_giftable_catalog(),
     })
+
+@app.route("/api/social/friend-request", methods=['POST'])
+def api_social_friend_request():
+    uid = session.get("UID")
+    if not uid or uid not in all_saves_uids():
+        return jsonify({"ok": False, "error": "Not logged in."}), 401
+    data = request.get_json(silent=True) or {}
+    ok, msg = social.send_friend_request(uid, str(data.get("to_uid") or ""))
+    if not ok:
+        return jsonify({"ok": False, "error": msg}), 400
+    return jsonify({"ok": True, "message": msg})
+
+@app.route("/api/social/friend-respond", methods=['POST'])
+def api_social_friend_respond():
+    uid = session.get("UID")
+    if not uid or uid not in all_saves_uids():
+        return jsonify({"ok": False, "error": "Not logged in."}), 401
+    data = request.get_json(silent=True) or {}
+    ok, msg = social.respond_friend_request(uid, str(data.get("request_id") or ""), bool(data.get("accept", True)))
+    if not ok:
+        return jsonify({"ok": False, "error": msg}), 400
+    return jsonify({"ok": True, "message": msg})
+
+@app.route("/api/social/friend-remove", methods=['POST'])
+def api_social_friend_remove():
+    uid = session.get("UID")
+    if not uid or uid not in all_saves_uids():
+        return jsonify({"ok": False, "error": "Not logged in."}), 401
+    data = request.get_json(silent=True) or {}
+    ok, msg = social.remove_friend(uid, str(data.get("friend_uid") or ""))
+    if not ok:
+        return jsonify({"ok": False, "error": msg}), 400
+    return jsonify({"ok": True, "message": msg})
 
 @app.route("/api/social/request", methods=['POST'])
 def api_social_request():
@@ -552,15 +611,68 @@ def api_social_send_gift():
     if not uid or uid not in all_saves_uids():
         return jsonify({"ok": False, "error": "Not logged in."}), 401
     data = request.get_json(silent=True) or {}
-    ok, msg = social.send_direct_gift(
+    to_uids = data.get("to_uids")
+    if not isinstance(to_uids, list):
+        single = str(data.get("to_uid") or "").strip()
+        to_uids = [single] if single else []
+    ok, msg = social.send_direct_gifts(
         sender_uid=uid,
-        to_uid=str(data.get("to_uid") or ""),
+        to_uids=to_uids,
         item_name=data.get("item_name"),
         item_code=data.get("item_code"),
     )
     if not ok:
         return jsonify({"ok": False, "error": msg}), 400
     return jsonify({"ok": True, "message": msg})
+
+@app.route("/api/avatar/<uid>", methods=['GET'])
+def api_get_avatar(uid):
+    res = firestore_avatar.get_avatar_bytes(str(uid))
+    if res is not None:
+        raw_bytes, ct = res
+        return Response(raw_bytes, mimetype=ct, headers={"Cache-Control": "no-cache"})
+    return send_from_directory(os.path.join(TEMPLATES_DIR, "img", "profile"), "unk.48.png", mimetype="image/png")
+
+@app.route("/api/avatar", methods=['POST'])
+def api_upload_avatar():
+    uid = None
+    auth_hdr = request.headers.get("Authorization", "")
+    if auth_hdr.startswith("Bearer "):
+        uid = auth.verify_launcher_token(auth_hdr[7:].strip())
+    if not uid:
+        uid = session.get("UID")
+    if not uid or uid not in all_saves_uids():
+        return jsonify({"ok": False, "error": "Not logged in."}), 401
+
+    raw_bytes = b""
+    content_type = "image/png"
+    if "file" in request.files:
+        f = request.files["file"]
+        raw_bytes = f.read()
+        content_type = f.mimetype or "image/png"
+    else:
+        data = request.get_json(silent=True) or {}
+        b64 = data.get("image_base64") or ""
+        content_type = data.get("content_type") or "image/png"
+        if b64:
+            import base64
+            if "," in b64 and b64.startswith("data:"):
+                b64 = b64.split(",", 1)[1]
+            try:
+                raw_bytes = base64.b64decode(b64)
+            except Exception:
+                return jsonify({"ok": False, "error": "Invalid base64 image."}), 400
+
+    ok, msg, ver = firestore_avatar.save_avatar(uid, raw_bytes, content_type)
+    if not ok:
+        return jsonify({"ok": False, "error": msg}), 400
+
+    avatar_url = f"/api/avatar/{uid}?v={ver}"
+    save = player.session(uid)
+    if save:
+        save.setdefault("userInfo", {}).setdefault("attr", {})["profilePic"] = avatar_url
+        save_session(uid)
+    return jsonify({"ok": True, "message": msg, "avatar_url": avatar_url})
 
 # Desktop Launcher JSON API & Handoff
 
@@ -579,6 +691,8 @@ def api_login():
         }), 401
     token = auth.create_launcher_token(uid)
     user = auth.get_account_summary_by_uid(uid)
+    if user is not None:
+        user["avatar_url"] = save_info(uid)["profilePic"]
     return jsonify({"ok": True, "token": token, "user": user})
 
 @app.route("/api/register", methods=['POST'])
@@ -705,10 +819,12 @@ def launcher_play():
         next_path = "/play.html"
     uid = auth.verify_launcher_token(token)
     if not uid:
-        return redirect("/")
+        return render_template("login.html", version=version_name, error="Session expired. Please sign in again.", google_enabled=auth.is_google_oauth_enabled()), 401
     session.permanent = True
     session['UID'] = uid
     session['USE_RUFFLE'] = False
+    if next_path == "/play.html":
+        return play()
     return redirect(next_path)
 
 @app.route("/mod", methods=['GET'])
@@ -827,7 +943,14 @@ def assethash_path(path):
 
 @app.route("/xml/<path:path>", methods=['GET'])
 def xml(path):
-    return send_from_directory(XML_DIR, path, mimetype='text/xml')
+    lower = path.lower()
+    if lower.endswith(".swf"):
+        mt = "application/x-shockwave-flash"
+    elif lower.endswith(".amf") or lower.endswith(".amf.gz"):
+        mt = "application/octet-stream"
+    else:
+        mt = "text/xml"
+    return send_from_directory(XML_DIR, path, mimetype=mt)
 
 @app.route("/assets/Environment/grass_themeBackground_7.swf", methods=['GET'])
 def stub_grass_themeBackground_7():
@@ -836,6 +959,31 @@ def stub_grass_themeBackground_7():
 @app.route("/assets/Environment/grass_themeBackground_8.25.swf", methods=['GET'])
 def stub_grass_themeBackground_825():
     return send_from_directory(ASSETS_DIR, "Environment/df0a488eac94bee5d6eca26fd6114603.swf", mimetype='text/xml')
+
+_EMPTY_SWF = b"FWS\x0a\x11\x00\x00\x00\x00\x00\x18\x01\x00\x40\x00\x00\x00"
+
+@app.route("/assets/hud/IndicatorArrows/<path:filename>", methods=['GET'])
+def stub_new_goal_arrows(filename):
+    if "NewGoal" in filename or filename == "f503352989e678d00d21f7885a23a6b1.swf":
+        resp = Response(_EMPTY_SWF, mimetype="application/x-shockwave-flash")
+        resp.headers["Cache-Control"] = "no-store, max-age=0"
+        return resp
+    return assets(f"hud/IndicatorArrows/{filename}")
+
+_ARBORIST_BUILT_ICONS = {
+    "0": "buildings/248ea7b6fa6e54c8a568f8ea80ef0632.png",
+    "1": "buildings/24ef0a31407dde8550d4af4cdd204da3.png",
+    "2": "buildings/0e2237dfebd7aff7f0a9934d01732e1a.png",
+    "3": "buildings/afe6a85688cbb3e70d37d515d5793529.png",
+    "4": "buildings/3fd2729446ab7a4fb5d6a5419360b9df.png",
+    "5": "buildings/3dacfbaac6713446910dc0a8a0e46e80.png",
+    "6": "buildings/d2f3973f9144da575bc2f7eaba4d1289.png",
+}
+
+@app.route("/assets/buildings/building_arboristbuildable_built_<lvl>_icon.png", methods=['GET'])
+def alias_arborist_built_icon(lvl):
+    rel = _ARBORIST_BUILT_ICONS.get(lvl, _ARBORIST_BUILT_ICONS["1"])
+    return send_from_directory(ASSETS_DIR, rel, mimetype="image/png")
 
 @app.route("/assets/decorations/toolbar32x32.png", methods=['GET'])
 def toolbar32x32():
@@ -847,6 +995,73 @@ _asset_cache_bytes = 0
 _asset_cache_lock = threading.Lock()
 _ASSET_CACHE_MAX_BYTES = 128 * 1024 * 1024
 _ASSET_CACHE_MAX_FILE = 512 * 1024
+
+_ASSETHASH_REL_MAP: dict[str, str] | None = None
+_ASSETHASH_LOCK = threading.Lock()
+_TRANSPARENT_1X1_PNG = (
+    b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+    b"\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\x0bIDATx\x9cc`\x00"
+    b"\x02\x00\x00\x05\x00\x01z^\xab?\x00\x00\x00\x00IEND\xaeB`\x82"
+)
+
+def _get_assethash_rel_map() -> dict[str, str]:
+    global _ASSETHASH_REL_MAP
+    if _ASSETHASH_REL_MAP is not None:
+        return _ASSETHASH_REL_MAP
+    with _ASSETHASH_LOCK:
+        if _ASSETHASH_REL_MAP is not None:
+            return _ASSETHASH_REL_MAP
+        mapping: dict[str, str] = {}
+        try:
+            import zlib
+            ah_path = os.path.join(ASSETHASH_DIR, "v9", "assethash.master.amf.gz")
+            if os.path.isfile(ah_path):
+                raw = zlib.decompress(open(ah_path, "rb").read())
+                master = pyamf.get_decoder(pyamf.AMF3, raw).readElement()
+                for top_k, sub in master.items():
+                    if isinstance(sub, dict):
+                        for rel, h in sub.items():
+                            rel_dir = os.path.dirname(rel)
+                            ext = os.path.splitext(rel)[1]
+                            hashed_rel = f"{top_k}/{rel_dir}/{h}{ext}" if rel_dir else f"{top_k}/{h}{ext}"
+                            mapping[f"{top_k}/{rel}".replace("//", "/")] = hashed_rel
+        except Exception as exc:
+            print(f"[!] Failed to load assethash map: {exc}")
+        _ASSETHASH_REL_MAP = mapping
+        return _ASSETHASH_REL_MAP
+
+def _resolve_missing_asset(path: str) -> str | None:
+    ah = _get_assethash_rel_map()
+    candidates = [path]
+    if path.startswith("buildings/building_") and path.endswith("_icon.png"):
+        stem = path[len("buildings/building_"):-len("_icon.png")]
+        candidates.extend([
+            f"buildings/{stem}_icon.png",
+            f"buildings/bldg_{stem}_icon.png",
+        ])
+        if "_built_" in stem:
+            base, lvl = stem.rsplit("_built_", 1)
+            candidates.extend([
+                f"buildings/{base}_{lvl}_icon.png",
+                f"buildings/bldg_{base}_{lvl}_icon.png",
+                f"buildings/{base}_icon.png",
+            ])
+        elif "_" in stem:
+            base, lvl = stem.rsplit("_", 1)
+            if lvl.isdigit():
+                candidates.extend([
+                    f"buildings/{base}_built_{lvl}_icon.png",
+                    f"buildings/{base}_icon.png",
+                    f"buildings/{base}_built_6_icon.png",
+                    f"buildings/{base}_built_1_icon.png",
+                ])
+    for cand in candidates:
+        mapped = ah.get(cand)
+        if mapped:
+            fp = os.path.realpath(os.path.join(_ASSETS_ROOT_REAL, mapped))
+            if fp.startswith(_ASSETS_ROOT_REAL + os.sep) and os.path.isfile(fp):
+                return fp
+    return None
 
 @app.route("/assets/<path:path>", methods=['GET'])
 def assets(path):
@@ -862,7 +1077,13 @@ def assets(path):
     if not (full_path == _ASSETS_ROOT_REAL or full_path.startswith(_ASSETS_ROOT_REAL + os.sep)):
         return Response("Forbidden", status=403)
     if not os.path.isfile(full_path):
-        return Response("Not found", status=404)
+        resolved = _resolve_missing_asset(path)
+        if resolved:
+            full_path = resolved
+        elif path.startswith("buildings/building_") and path.endswith("_icon.png"):
+            return Response(_TRANSPARENT_1X1_PNG, mimetype="image/png")
+        else:
+            return Response("Not found", status=404)
 
     try:
         size = os.path.getsize(full_path)
@@ -907,7 +1128,7 @@ def report_exception():
     if raw_data:
         try:
             err_obj = json.loads(raw_data)
-            print(f"[!] Flash Exception: {err_obj.get('errorType')}: {err_obj.get('errorMessage')}")
+            print(f"[!] Flash Exception: {err_obj.get('errorType')}: {err_obj.get('errorMessage')} | {err_obj.get('stackTrace') or err_obj.get('message') or raw_data[:300]}")
         except Exception:
             print("[!] Flash Exception:", raw_data[:300])
     return "{}"
@@ -963,8 +1184,15 @@ def log_unhandled_command(function_name, params) -> None:
 
 _READONLY_GATEWAY_CALLS = frozenset({
     "FriendSetService.getBatchFriendSetData",
+    "WorldService.loadNeighborWorld",
+    "WorldService.getGifts",
+    "NeighborActionService.getVisitGiftW2W",
     "LonelyAnimalFriendSetService.getLonelyAnimalFriendSetData",
+    "LonelyAnimalFriendSetService.getLonelyAnimalFriendSetProgress",
     "LeaderboardService.getBatchFriendLists",
+    "FVV10AnniversaryBirthdayCardService.getGiftForUser",
+    "UserService.onGiveRetentionItem",
+    "PresentService.receiveAllPresents",
     "PigoService.getGameSettings",
     "WatchToEarnRewardGrantService.getUserZid",
     "WatchToEarnRewardGrantService.generateDailyTokens",
@@ -1074,15 +1302,19 @@ def _flashservices_gateway_impl():
             resps.append(response)
         
         elif reqq.functionName == 'FriendListService.getFriendsForR2FlashNeighborFlow':
-            response["data"] = {
-                "requestedFriends": {
-                    "GhostNeighbor": [],
-                    "FarmVille": [],
-                    "Facebook": [],
-                    "PossibleCommunity": [],
-                    "CurrentAllNeighbor": [],
-                }
-            }
+            response["data"] = social.get_r2_flash_neighbors(UID)
+            resps.append(response)
+
+        elif reqq.functionName == 'GiftingService.getGiftNameList':
+            response["data"] = social.get_flash_gift_name_list()
+            resps.append(response)
+
+        elif reqq.functionName == 'FriendListService.getFriendsForR2FreeGifts':
+            response["data"] = social.get_r2_free_gift_friends(UID)
+            resps.append(response)
+
+        elif reqq.functionName == 'FriendListService.getIneligibleGiftRecipients':
+            response["data"] = social.get_ineligible_gift_recipients(UID)
             resps.append(response)
 
         elif reqq.functionName == 'UserService.incrementActionCount':
@@ -1163,6 +1395,9 @@ def _flashservices_gateway_impl():
             # The response is an Array (or, for 'combine', one per sub-action) built by commands.py - every
             # element is a mini envelope of its own, see commands.equipment_use.
             response["data"] = commands.equipment_use(UID, action, plots, item_name, response["metadata"])
+            resps.append(response)
+
+        elif reqq.functionName == 'EquipmentWorldService.onGiftVehiclePart':
             resps.append(response)
         
         elif reqq.functionName == 'WorldService.loadOwnWorld':
@@ -1344,9 +1579,8 @@ def _flashservices_gateway_impl():
             params_list = reqq.get('params') or []
             gift_code = str(params_list[0]) if len(params_list) > 0 and params_list[0] else ""
             recipient_ids = params_list[1] if len(params_list) > 1 and isinstance(params_list[1], list) else []
-            for to_uid in recipient_ids:
-                social.send_direct_gift(UID, str(to_uid), item_code=gift_code)
-            response["data"] = {"success": True}
+            ok, _msg = social.send_direct_gifts(UID, [str(u) for u in recipient_ids], item_code=gift_code)
+            response["data"] = {"success": ok, "giftsSent": len(recipient_ids) if ok else 0}
             resps.append(response)
 
         elif reqq.functionName == 'FarmQuestService.incrementGenericFarmTask':
@@ -1439,7 +1673,7 @@ def _flashservices_gateway_impl():
     ev[resp_msg.bodies[0][0]] = req
     # print("[+] Response:", ev)
 
-    ret_body = remoting.encode(ev, strict=True, logger=True).getvalue()
+    ret_body = remoting.encode(ev, strict=True, logger=False).getvalue()
     return Response(ret_body, mimetype='application/x-amf')
 
 @app.route("/sn_app_url/gifts.php", methods=['GET'])
@@ -1461,3 +1695,9 @@ if __name__ == '__main__':
         serve(app, host=BIND_HOST, port=BIND_PORT, threads=32, connection_limit=512, channel_timeout=60)
     except ImportError:
         app.run(host=BIND_HOST, port=BIND_PORT, debug=False, threaded=True)
+    finally:
+        for uid in list(all_saves_uids()):
+            try:
+                save_session(uid)
+            except Exception as exc:
+                print(f"[!] Failed to flush save for {uid} on shutdown: {exc}")

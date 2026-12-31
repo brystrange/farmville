@@ -41,7 +41,7 @@ DEFAULT_TASK_CASH_VALUE:int = 10
 # is an invented cap, kept low enough not to bury the HUD's icon queue. That there is a slot budget at all
 # is not invented: 860 quests carry ignoreSlotLimit="true" precisely to sit outside it, and on the home farm
 # every one of those is a background tracker with <icon>none</icon>, so they cost the player nothing.
-MAX_ACTIVE_QUESTS:int = 5
+MAX_ACTIVE_QUESTS:int = 1
 
 # client ref.: src/Classes/Quest/FarmQuestUtility.as (getProgression)
 # The task actions the server recounts for itself, out of the ~90 FarmQuestUtility predicts client-side.
@@ -52,7 +52,6 @@ TRACKED_TASK_ACTIONS = (
     "buyItemByCode",
     "harvestByCode",
     "useItemByCode",
-    "viewDialog",
 )
 
 # client ref.: src/Classes/Quest/PrerequisiteUtility.as (isPrerequisiteMet)
@@ -275,11 +274,20 @@ def _prereq_met(save:dict, prereq:dict, completed:list) -> bool:
 #    quests that can never move because they are gated on a feature (feature crafting, mastery, storage
 #    buildings) the server does not implement yet;
 #  - then the file's own @priority.
+def _quest_level_min(quest:dict) -> int:
+    for p in quest["prereqs"]:
+        if p["type"] == "level_min" and p["value"]:
+            try:
+                return int(p["value"])
+            except (TypeError, ValueError):
+                pass
+    return 0
+
 def _assignment_order(name:str) -> tuple:
     quest = _cached_quests[name]
     continues_chain = any(p["type"] in ("quest_complete", "tracked_quest_complete") for p in quest["prereqs"])
     trackable = all(task["action"] in TRACKED_TASK_ACTIONS for task in quest["tasks"])
-    return (0 if continues_chain else 1, 0 if trackable else 1, quest["priority"], name)
+    return (0 if continues_chain else 1, _quest_level_min(quest), 0 if trackable else 1, quest["priority"], name)
 
 # Replayable chains
 
@@ -309,6 +317,8 @@ def _active_replayable_chain_count(save:dict) -> int:
 # never at a save.
 def _quest_is_startable(quest:dict) -> bool:
     if not quest["tasks"]:
+        return False
+    if not all(task["action"] in TRACKED_TASK_ACTIONS for task in quest["tasks"]):
         return False
     # client ref.: src/Widgets/Windows/QuestManager/QMWReplayableQuestsBaseSlot.as (onStartQuestButtonClicked)
     # The first quest of a replayable chain is the player's to start, from the Quest Manager window - never
@@ -413,24 +423,36 @@ def refresh_active_quests(save:dict) -> None:
     active = state["active"]
     completed = state["completed"]
 
-    # Drop anything the config no longer defines
+    # Drop anything the config no longer defines or that is no longer startable (e.g. impossible tasks)
     for name in list(active.keys()):
-        if get_quest_by_name(name) is None:
+        q = get_quest_by_name(name)
+        if q is None or not _quest_is_startable(q):
             del active[name]
 
-    # client ref.: questSettings.xml (<quest ignoreSlotLimit="true">)
-    # Fill the free slots, best candidate first. Quests flagged ignoreSlotLimit are handed out whether or
-    # not there is room and never take a slot from one that needs it - without that, the invisible trackers
-    # a low-level farm qualifies for would hold every slot and the story chains could never start.
-    used_slots = sum(1 for n in active
-                     if not _cached_quests[n].get("ignoreSlotLimit") and replayable_chain_head(n) is None)
+    # Cap visible active quests to MAX_ACTIVE_QUESTS (1 at a time) so players are not bombarded.
+    # Keep quests that already have progress first, then by _assignment_order.
+    visible_active = [
+        n for n in active
+        if not (_cached_quests[n].get("ignoreSlotLimit") and _cached_quests[n].get("icon", "none") == "none")
+        and replayable_chain_head(n) is None
+    ]
+    if len(visible_active) > MAX_ACTIVE_QUESTS:
+        visible_active.sort(key=lambda n: (0 if any(p > 0 for p in active[n].get("progress", [])) else 1, _assignment_order(n)))
+        for drop_name in visible_active[MAX_ACTIVE_QUESTS:]:
+            del active[drop_name]
+
+    # Fill the free slots, best candidate first. Only background trackers (ignoreSlotLimit with icon="none")
+    # bypass the slot limit; all visible quests/speech-bubbles obey MAX_ACTIVE_QUESTS (1 at a time).
+    used_slots = sum(
+        1 for n in active
+        if not (_cached_quests[n].get("ignoreSlotLimit") and _cached_quests[n].get("icon", "none") == "none")
+        and replayable_chain_head(n) is None
+    )
     for name in _startable_quests:
         if name in active or name in completed or name in state["retired"]:
             continue
         quest = _cached_quests[name]
-        # A replayable chain the player opened by hand has its own budget client-side
-        # (maxActiveReplayableQuests), so it does not compete with the story quests for these slots either.
-        takes_a_slot = not quest.get("ignoreSlotLimit") and replayable_chain_head(name) is None
+        takes_a_slot = not (quest.get("ignoreSlotLimit") and quest.get("icon", "none") == "none") and replayable_chain_head(name) is None
         if takes_a_slot and used_slots >= MAX_ACTIVE_QUESTS:
             continue
         if all(_prereq_met(save, prereq, completed) for prereq in quest["prereqs"]):

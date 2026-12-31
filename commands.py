@@ -377,6 +377,11 @@ def world_perform_action(UID: str, actionName: str, m_save: dict, params: list) 
 
     elif actionName == 'place':
         item_data = get_item_by_name(m_save["itemName"])
+        if m_save.get("state") == "construction" and (
+            str(m_save.get("itemName", "")).endswith("_finished")
+            or str(m_save.get("className", "")).endswith("Finished")
+        ):
+            m_save["state"] = "built"
         # Place the object
         engine.world_update_or_add_object(session(UID)["world"]["objectsArray"], m_save)
         # Extract params
@@ -421,15 +426,9 @@ def world_perform_action(UID: str, actionName: str, m_save: dict, params: list) 
             print(" * Applying plant XP: {}".format(item_data["plantXp"]))
             engine.apply_xp_increment(save, item_data["plantXp"])
             quests.record_action(save, "plantCropByCode", item_data["code"])
-        # Assume is bought object
+        # Assume is bought object: do not grant bulk buy XP (prevents coin/cash level-boosting;
+        # players earn XP from farming and quests instead).
         elif must_apply_costs:
-            realXp = 0
-            if "buyXp" in item_data and item_data["buyXp"] is not None:
-                realXp = int(item_data["buyXp"])
-            elif "cost" in item_data and item_data["cost"] is not None:
-                realXp = int(item_data["cost"]) // 100
-            print(" * Applying buy XP: {}".format(realXp))
-            engine.apply_xp_increment(save, realXp)
             quests.record_action(save, "buyItemByCode", item_data["code"])
         # largeCropXp is not a placement reward: Plot.doHarvestDropOff() adds it when a plot that is
         # flagged isBigPlot is *harvested*, so it is applied in the 'harvest' branch below instead.
@@ -462,6 +461,34 @@ def world_perform_action(UID: str, actionName: str, m_save: dict, params: list) 
 
     elif actionName == 'move':
         engine.world_replace_object(session(UID)["world"]["objectsArray"], m_save)
+
+    elif actionName == 'sell':
+        removed = engine.world_remove_object(save["world"]["objectsArray"], object_id)
+        if removed:
+            item_name = m_save.get("itemName")
+            item_data = get_item_by_name(item_name) if item_name else None
+            if item_data:
+                sell_price = item_data.get("sellPrice")
+                if sell_price is not None:
+                    engine.apply_gold_diff(save, int(sell_price))
+                elif item_data.get("cost") is not None:
+                    engine.apply_gold_diff(save, int(item_data["cost"]) // 20)
+
+    elif actionName == 'clear':
+        removed = engine.world_remove_object(save["world"]["objectsArray"], object_id)
+        if removed:
+            engine.apply_coins_diff(save, -get_farming_int("plowCost", 15))
+
+    elif actionName in ('TransformBuilding', 'transformBuilding'):
+        item_data = get_item_by_name(m_save.get("itemName"))
+        if item_data and item_data.get("finishedName"):
+            finished_name = item_data["finishedName"]
+            finished_item = get_item_by_name(finished_name) or {}
+            m_save["itemName"] = finished_name
+            if finished_item.get("className"):
+                m_save["className"] = finished_item["className"]
+            m_save["state"] = "built"
+        engine.world_update_or_add_object(session(UID)["world"]["objectsArray"], m_save)
 
     elif actionName == 'use':
         item_name = m_save["itemName"]
@@ -694,6 +721,8 @@ def reset_system_notifications(UID: str) -> None:
     return
 
 def update_feature_frequency_timestamp(UID: str, feature: str) -> None:
+    if feature in ("CommunityNeighborsRequest", "r2AddNeighborInFlashPop", "tooManyGifts"):
+        return
     save = session(UID)
     save["userInfo"]["player"]["featureFrequency"][feature] = timestamp_now()
     return

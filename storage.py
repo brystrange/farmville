@@ -125,18 +125,27 @@ def store_withdraw_item_by_code(save: dict, item_code: str, amount: int = 1, gro
 
 def consume_by_name(save: dict, item_name: str, count, group):
     item = get_item_by_name(item_name)
-    if item['type'] == "consumable" or item['className'] == 'CRewardConsumable': # TODO check this properly
-        packaged_items = item["rewards"]["reward"]
-        if packaged_items["type"] == "item_grant":
-            packed_item_name = get_item_by_code(packaged_items["value"])["name"]
-            packed_item_quantity = int(packaged_items["quantity"])
-            print(f" * Consume {count}x {item_name} -> {count * packaged_items['quantity']}x {packed_item_name}")
-            store_deposit_item_by_name(save, item_name=packed_item_name, amount=count * packed_item_quantity, group=group)
-            store_withdraw_item_by_name(save, item_name=item_name, amount=count, group=group)
-        else:
-                raise Exception("Not Implemented reward", packaged_items)
+    if not item:
+        return
+    if item.get('type') == "consumable" or item.get('className') == 'CRewardConsumable':
+        rewards = item.get("rewards")
+        if isinstance(rewards, dict) and "reward" in rewards:
+            packaged_items = rewards["reward"]
+            if isinstance(packaged_items, list):
+                packaged_items = packaged_items[0] if packaged_items else None
+            if isinstance(packaged_items, dict) and packaged_items.get("type") == "item_grant":
+                packed_item = get_item_by_code(packaged_items["value"])
+                if packed_item:
+                    packed_item_name = packed_item["name"]
+                    packed_item_quantity = int(packaged_items.get("quantity") or 1)
+                    print(f" * Consume {count}x {item_name} -> {count * packed_item_quantity}x {packed_item_name}")
+                    store_deposit_item_by_name(save, item_name=packed_item_name, amount=count * packed_item_quantity, group=group)
+                    store_withdraw_item_by_name(save, item_name=item_name, amount=count, group=group)
+                    return
+        # Fallback: withdraw the consumable itself so the transaction still saves cleanly
+        store_withdraw_item_by_name(save, item_name=item_name, amount=count, group=group)
     else:
-        raise Exception("Not Implemented consume", item_name)
+        store_withdraw_item_by_name(save, item_name=item_name, amount=count, group=group)
             
 
 def remove_gift_by_code(save: dict, code: str, amount: int = 1, meta_index=-1) -> bool:
