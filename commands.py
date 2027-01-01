@@ -1109,6 +1109,16 @@ EXPAND_FARM_CASH_COST = 1
 # Like neighborAct and quest rewards this is an optimistic action: onComplete already subtracted the
 # price from Global.player before reading the response, so the server must apply exactly the same
 # amount or the HUD drifts from the save.
+def buy_fuel(UID: str, fuel_name: str) -> dict:
+    save = session(UID)
+    item_data = get_item_by_name(fuel_name)
+    if item_data:
+        engine.apply_item_cost(save, item_data)
+        gain = int(item_data.get("count") or 1)
+        save["userInfo"]["player"]["energy"] = int(save["userInfo"]["player"].get("energy") or 0) + gain
+    return {"energy": int(save["userInfo"]["player"].get("energy") or 0)}
+
+
 def expand_farm(UID: str, item_name: str, currency_unit: str) -> dict:
     save = session(UID)
     world = save["world"]

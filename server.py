@@ -1491,6 +1491,12 @@ def _flashservices_gateway_impl():
             response["data"] = commands.expand_farm(UID, item_name, currency_unit)
             resps.append(response)
 
+        elif reqq.functionName == 'FarmService.buyFuel':
+            params_list = reqq.get('params') or []
+            fuel_name = str(params_list[0]) if params_list else ""
+            response["data"] = commands.buy_fuel(UID, fuel_name)
+            resps.append(response)
+
         elif reqq.functionName == 'UserService.setSeenExpandFarm':
             amount = reqq['params'][0]
             commands.set_seen_expand_farm(UID, amount)
