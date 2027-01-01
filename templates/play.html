@@ -2864,7 +2864,7 @@
                 <!-- SESSION HEADER -->
                 <div id="header" style="width: 850px; margin-top: 6px;">
                     <div id="session" style="float: right; font-size: 14px;">
-                        <p style="display:inline">Welcome <b>{{save_info.name}}</b>! <span id="header-xp">{{save_info.xp}}</span> xp (<a href="#" onclick="openSocialModal('requests'); return false;">Requests <span id="header-req-count" style="font-weight:bold;color:#3b5998;">(0)</span></a> | <a href="#" onclick="openSocialModal('friends'); return false;">Friends</a> | <a href="#" onclick="openSocialModal('gift'); return false;">Send Gift</a> | <a href="/logout">Log Out</a>{% if is_moderator %} | <a href="/mod">Mod Panel</a>{% endif %})</p>
+                        <p style="display:inline">Welcome <b>{{save_info.name}}</b>! <span id="header-xp">{{save_info.xp}}</span> xp (<a href="#" onclick="openSocialModal('requests'); return false;">Requests <span id="header-req-count" style="font-weight:bold;color:#3b5998;">(0)</span></a> | <a href="#" onclick="openSocialModal('friends'); return false;">Friends</a> | <a href="#" onclick="openSocialModal('gift'); return false;">Send Gift</a> | <a href="#" id="fullwindow-btn" onclick="toggleFullWindow(); return false;">Full Window</a> | <a href="/logout">Log Out</a>{% if is_moderator %} | <a href="/mod">Mod Panel</a>{% endif %})</p>
                         <script>
                             setInterval(function () {
                                 var xhr = new XMLHttpRequest();
@@ -2930,7 +2930,7 @@
                     <param name="allowFullScreen" value="true" />
                     <param name="allowFullScreenInteractive" value="true" />
                     <embed
-                        id="flashapp",
+                        id="flashapp"
                         src="embeds/Flash/v855097-855094/FV_Preloader.swf?swfLocation=embeds/Flash/v855097-855094/FarmGame.swf?v=9"
                         allowFullScreen="true" allowFullScreenInteractive="true" wmode="direct" bgcolor="#9ee9f2" quality=high WIDTH="1018" HEIGHT="600" NAME="fv" ALIGN=""
                         TYPE="application/x-shockwave-flash" PLUGINSPAGE="http://www.macromedia.com/go/getflashplayer"
@@ -3507,6 +3507,49 @@
                         }
                     });
                 }
+
+                var _fullWindowManual = null;
+                function _applyGameViewportSize() {
+                    var obj = document.getElementById("fv");
+                    var emb = document.getElementById("flashapp");
+                    var hdr = document.getElementById("header");
+                    if (!obj || !emb) return;
+                    var isWide = (_fullWindowManual !== null) ? _fullWindowManual : (window.innerWidth >= 1150);
+                    var btn = document.getElementById("fullwindow-btn");
+                    if (isWide) {
+                        var w = Math.max(1018, window.innerWidth - 4);
+                        var h = Math.max(600, window.innerHeight - 86);
+                        obj.setAttribute("width", String(w));
+                        obj.setAttribute("height", String(h));
+                        obj.style.width = w + "px";
+                        obj.style.height = h + "px";
+                        emb.setAttribute("width", String(w));
+                        emb.setAttribute("height", String(h));
+                        emb.style.width = w + "px";
+                        emb.style.height = h + "px";
+                        if (hdr) hdr.style.width = Math.min(w, 1018) + "px";
+                        if (btn) btn.textContent = "Normal Size";
+                    } else {
+                        obj.setAttribute("width", "1018");
+                        obj.setAttribute("height", "600");
+                        obj.style.width = "1018px";
+                        obj.style.height = "600px";
+                        emb.setAttribute("width", "1018");
+                        emb.setAttribute("height", "600");
+                        emb.style.width = "1018px";
+                        emb.style.height = "600px";
+                        if (hdr) hdr.style.width = "850px";
+                        if (btn) btn.textContent = "Full Window";
+                    }
+                }
+                function toggleFullWindow() {
+                    var currentlyWide = (_fullWindowManual !== null) ? _fullWindowManual : (window.innerWidth >= 1150);
+                    _fullWindowManual = !currentlyWide;
+                    _applyGameViewportSize();
+                }
+                window.addEventListener("resize", _applyGameViewportSize);
+                window.addEventListener("load", _applyGameViewportSize);
+                _applyGameViewportSize();
 
                 window.refreshSocialState();
                 setInterval(window.refreshSocialState, 2000);
