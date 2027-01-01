@@ -463,6 +463,12 @@ def world_perform_action(UID: str, actionName: str, m_save: dict, params: list) 
             print(" * Applying fertilized harvest XP")
             engine.apply_xp_increment(save, get_farming_int("fertilizeHarvestXpGain", 1))
         quests.record_action(save, "harvestByCode", item_data["code"])
+        # HarvestableResource (animals, trees, feature buildings) constructs THarvest before
+        # doHarvestDropOff() resets state to "bare" and plantTime to Global.worldTime, so persist
+        # the post-harvest state and timestamp here or the harvest countdown resets on reload.
+        if m_save.get("className") != "Plot":
+            m_save["state"] = "bare"
+            m_save["plantTime"] = timestamp_now() * 1000
         # Replace the object (probably a Plow) with the new one (usually with status "fallow")
         engine.world_update_or_add_object(session(UID)["world"]["objectsArray"], m_save)
 
