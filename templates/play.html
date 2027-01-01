@@ -3514,11 +3514,15 @@
                     var emb = document.getElementById("flashapp");
                     var hdr = document.getElementById("header");
                     if (!obj || !emb) return;
-                    var isWide = (_fullWindowManual !== null) ? _fullWindowManual : (window.innerWidth >= 1150);
+                    var cw = document.documentElement.clientWidth || window.innerWidth;
+                    var ch = document.documentElement.clientHeight || window.innerHeight;
+                    var isWide = (_fullWindowManual !== null) ? _fullWindowManual : (cw >= 1150);
                     var btn = document.getElementById("fullwindow-btn");
                     if (isWide) {
-                        var w = Math.max(1018, window.innerWidth - 4);
-                        var h = Math.max(600, window.innerHeight - 86);
+                        var w = Math.max(1018, cw - 48);
+                        var h = Math.max(600, ch - 116);
+                        document.documentElement.style.overflow = "hidden";
+                        document.body.style.overflow = "hidden";
                         obj.setAttribute("width", String(w));
                         obj.setAttribute("height", String(h));
                         obj.style.width = w + "px";
@@ -3530,6 +3534,8 @@
                         if (hdr) hdr.style.width = Math.min(w, 1018) + "px";
                         if (btn) btn.textContent = "Normal Size";
                     } else {
+                        document.documentElement.style.overflow = "";
+                        document.body.style.overflow = "";
                         obj.setAttribute("width", "1018");
                         obj.setAttribute("height", "600");
                         obj.style.width = "1018px";
