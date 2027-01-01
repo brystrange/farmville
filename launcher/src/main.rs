@@ -32,6 +32,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 const EMBEDDED_GAMES_JSON: &str = include_str!("../games.json");
 const EMBEDDED_FV_LOGO: &[u8] = include_bytes!("../assets/farmville_logo.jpg");
+const EMBEDDED_FV_ICON: &[u8] = include_bytes!("../assets/farmville_icon.png");
 const EMBEDDED_ICON: &[u8] = include_bytes!("../assets/icon.ico");
 const EMBEDDED_RUNTIME_ZIP: &[u8] = include_bytes!("../assets/runtime_bundle.zip");
 const LAUNCHER_USER_AGENT: &str = "fbclassicHub/1.0 (Basilisk)";
@@ -157,6 +158,7 @@ struct ClassicHubApp {
     base_dir: PathBuf,
     catalog: Catalog,
     fv_logo_tex: Option<TextureHandle>,
+    fv_icon_tex: Option<TextureHandle>,
     server_state: Arc<Mutex<ServerState>>,
     runtime_state: Arc<Mutex<RuntimeState>>,
     dock_sync: Arc<DockSyncShared>,
@@ -199,6 +201,7 @@ impl ClassicHubApp {
 
         let catalog = load_catalog(&base_dir);
         let fv_logo_tex = load_logo_texture(&cc.egui_ctx);
+        let fv_icon_tex = load_texture_from_bytes(&cc.egui_ctx, "farmville_icon", EMBEDDED_FV_ICON);
 
         let server_state = Arc::new(Mutex::new(ServerState::Checking));
         let (remote_url, local_url) = catalog
@@ -252,6 +255,7 @@ impl ClassicHubApp {
             base_dir,
             catalog,
             fv_logo_tex,
+            fv_icon_tex,
             server_state,
             runtime_state,
             dock_sync,
@@ -1941,27 +1945,37 @@ impl ClassicHubApp {
 
                 ui.vertical(|ui| {
                     ui.horizontal(|ui| {
-                        let (rx, _) =
-                            ui.allocate_exact_size(Vec2::new(32.0, 32.0), Sense::hover());
-                        ui.painter().rect_filled(rx, CornerRadius::same(4), accent);
-                        let initials: String = game
-                            .name
-                            .chars()
-                            .filter(|c| c.is_uppercase())
-                            .take(2)
-                            .collect();
-                        let badge_txt = if initials.is_empty() {
-                            game.name.chars().next().unwrap_or('G').to_string()
+                        if game.id == "farmville" {
+                            if let Some(tex) = &self.fv_icon_tex {
+                                ui.add(
+                                    egui::Image::new(tex)
+                                        .fit_to_exact_size(Vec2::new(36.0, 36.0))
+                                        .corner_radius(CornerRadius::same(4)),
+                                );
+                            }
                         } else {
-                            initials
-                        };
-                        ui.painter().text(
-                            rx.center(),
-                            egui::Align2::CENTER_CENTER,
-                            badge_txt,
-                            FontId::proportional(13.0),
-                            Color32::WHITE,
-                        );
+                            let (rx, _) =
+                                ui.allocate_exact_size(Vec2::new(32.0, 32.0), Sense::hover());
+                            ui.painter().rect_filled(rx, CornerRadius::same(4), accent);
+                            let initials: String = game
+                                .name
+                                .chars()
+                                .filter(|c| c.is_uppercase())
+                                .take(2)
+                                .collect();
+                            let badge_txt = if initials.is_empty() {
+                                game.name.chars().next().unwrap_or('G').to_string()
+                            } else {
+                                initials
+                            };
+                            ui.painter().text(
+                                rx.center(),
+                                egui::Align2::CENTER_CENTER,
+                                badge_txt,
+                                FontId::proportional(13.0),
+                                Color32::WHITE,
+                            );
+                        }
 
                         ui.add_space(6.0);
                         ui.vertical(|ui| {
@@ -2321,11 +2335,19 @@ fn load_catalog(base_dir: &Path) -> Catalog {
     serde_json::from_str::<Catalog>(EMBEDDED_GAMES_JSON).expect("Valid embedded games.json")
 }
 
-fn load_logo_texture(ctx: &egui::Context) -> Option<TextureHandle> {
-    let img = image::load_from_memory(EMBEDDED_FV_LOGO).ok()?.to_rgba8();
+fn load_texture_from_bytes(
+    ctx: &egui::Context,
+    name: &str,
+    bytes: &[u8],
+) -> Option<TextureHandle> {
+    let img = image::load_from_memory(bytes).ok()?.to_rgba8();
     let size = [img.width() as usize, img.height() as usize];
     let color_img = egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw());
-    Some(ctx.load_texture("farmville_logo", color_img, egui::TextureOptions::LINEAR))
+    Some(ctx.load_texture(name, color_img, egui::TextureOptions::LINEAR))
+}
+
+fn load_logo_texture(ctx: &egui::Context) -> Option<TextureHandle> {
+    load_texture_from_bytes(ctx, "farmville_logo", EMBEDDED_FV_LOGO)
 }
 
 fn load_window_icon() -> Option<egui::IconData> {
