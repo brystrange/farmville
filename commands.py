@@ -100,7 +100,8 @@ def init_user(UID: str) -> dict:
     # this mirror Global.player.energy ends up undefined (0) no matter what the save says.
     # Also ensure energy is at least energyMax on login/restart so fuel never stays depleted.
     cur_energy = int(user_info["player"].get("energy") or 0)
-    max_energy = int(user_info["player"].get("energyMax") or 50)
+    max_energy = max(int(user_info["player"].get("energyMax") or 0), 150)
+    user_info["player"]["energyMax"] = max_energy
     if cur_energy < max_energy:
         user_info["player"]["energy"] = max_energy
         cur_energy = max_energy
